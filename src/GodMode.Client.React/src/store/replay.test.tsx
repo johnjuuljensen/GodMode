@@ -12,6 +12,7 @@ import { render, type Rendered } from '../test/render';
 import { TileGrid } from '../components/Tiles/TileGrid';
 import { useAppStore } from './index';
 import { projectKey } from './projectKey';
+import { FROM_LAST_COMPACTION } from '../signalr/types';
 
 vi.mock('../signalr/hub', () => ({ GodModeHub: class {} }));
 vi.mock('../services/hostApi', () => ({
@@ -72,13 +73,13 @@ describe('a tile', () => {
 });
 
 describe('a transcript', () => {
-  // The reset: a second subscription from 0 (the project opened during the catch-up, or StrictMode)
+  // The reset: a second subscription holding nothing (the project opened during the catch-up, or StrictMode)
   // emptied the transcript on its first batch, then rebuilt it batch by batch
-  it('subscribed twice from 0 never shrinks while both replays land', async () => {
+  it('subscribed twice holding nothing never shrinks while both replays land', async () => {
     store().selectProject('A', 'p1');
     await store().subscribeOutput('A', 'p1');
     await store().subscribeOutput('A', 'p1');
-    expect(hub.subscriptions).toEqual([{ projectId: 'p1', fromOffset: 0 }, { projectId: 'p1', fromOffset: 0 }]);
+    expect(hub.subscriptions).toEqual([{ projectId: 'p1', fromOffset: FROM_LAST_COMPACTION }, { projectId: 'p1', fromOffset: FROM_LAST_COMPACTION }]);
 
     const lengths: number[] = [];
     const stop = useAppStore.subscribe(s => lengths.push(s.outputMessages.length));
@@ -110,7 +111,7 @@ describe('a transcript', () => {
     await store().unsubscribeOutput('A', 'p1');
     older.batch(40, [50, 60]);
     await store().subscribeOutput('A', 'p1');
-    expect(hub.subscriptions.map(s => s.fromOffset)).toEqual([0, 20, 40]);
+    expect(hub.subscriptions.map(s => s.fromOffset)).toEqual([FROM_LAST_COMPACTION, 20, 40]);
     older.complete(60);
     // Broadcast to the connection between the older replay's end and the server seeing the close
     hub.callbacks.onOutputReceived?.('p1', line(70));
@@ -136,7 +137,7 @@ describe('a project created again with its ID', () => {
     hub.generations.p1 = 'g2';
     hub.callbacks.onProjectCreated?.(status('p1', 'Running'));
     const again = hub.lastReplay('p1');
-    expect([again.fromOffset, again.generation]).toEqual([0, null]);
+    expect([again.fromOffset, again.generation]).toEqual([FROM_LAST_COMPACTION, null]);
     again.answer(0, [15]);
     expect(texts(store().outputMessages)).toEqual(at(15));
     expect(store().transcripts[key]).toMatchObject({ offset: 15, generation: 'g2', phase: 'live' });
@@ -150,7 +151,7 @@ describe('a project created again with its ID', () => {
     hub.projects = [...hub.projects, project('p9', 'ninth', 'Running', '2026-09-24T12:00:00Z')];
     hub.callbacks.onProjectCreated?.(status('p9', 'Running'));
     const subscribed = hub.replaysOf('p9');
-    expect(subscribed.map(r => r.fromOffset)).toEqual([0]);
+    expect(subscribed.map(r => r.fromOffset)).toEqual([FROM_LAST_COMPACTION]);
     subscribed[0].answer(0, [10]);
     expect(texts(store().outputMessages)).toEqual(at(10));
   });

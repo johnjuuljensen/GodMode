@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type MouseEventHandler, type Ref } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler, type Ref } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 import type { TranscriptItem } from '../../signalr/parseMessage';
 import { ChatMessage } from './ChatMessage';
-import { countNewItems, followAfterScroll } from './transcriptFollow';
+import { addedAbove, countNewItems, followAfterScroll } from './transcriptFollow';
 import './Transcript.css';
 
 export interface TranscriptListHandle {
@@ -10,8 +10,16 @@ export interface TranscriptListHandle {
   scrollToLatest: () => void;
 }
 
+/** "Show earlier" (#621): there is output before the items, and a press adds its part above them. */
+export interface EarlierOutput {
+  loading: boolean;
+  onShow: () => void;
+}
+
 interface Props {
   items: TranscriptItem[];
+  /** Whether there is output before the items to show, and how: none at the file's start. */
+  earlier?: EarlierOutput | null;
   ref?: Ref<TranscriptListHandle>;
   /** A press and a click in the output: the view's, to focus its composer (#435) */
   onMouseDown?: MouseEventHandler;
@@ -19,7 +27,32 @@ interface Props {
 }
 
 const Spacer = () => <div className="transcript-spacer" />;
-const components = { Header: Spacer, Footer: Spacer };
+
+interface ListContext {
+  earlier: EarlierOutput | null;
+}
+
+/** The list's top: "Show earlier" while there is output before it, else room above the first row. */
+function Header({ context }: { context?: ListContext }) {
+  const earlier = context?.earlier;
+  if (!earlier) return <Spacer />;
+  return (
+    <div className="transcript-earlier">
+      <button type="button" className="transcript-earlier-button" onClick={earlier.onShow} disabled={earlier.loading}>
+        {earlier.loading ? 'Loading earlier…' : 'Show earlier'}
+      </button>
+    </div>
+  );
+}
+
+const components = { Header, Footer: Spacer };
+
+/**
+ * Virtuoso's index of the first item, which goes down by as many as are added above, so the rows the
+ * reader has in view stay where they are (#621). It starts high: it may never go below 0.
+ */
+const FIRST_ITEM_INDEX = 10_000_000;
+
 const itemKey = (_: number, item: TranscriptItem) => item.key;
 // How long a scroll after a wheel turn, a key or a lifted finger is still the reader's: smooth and momentum scrolling
 const READER_SCROLL_MS = 1000;
@@ -30,7 +63,16 @@ const READER_SCROLL_MS = 1000;
  * are measured. Once the reader scrolls up nothing moves the list: new items show a "new messages"
  * button instead, which takes them back to the latest. It is remounted (a `key`) for each project.
  */
-export function TranscriptList({ items, ref, onMouseDown, onClick }: Props) {
+export function TranscriptList({ items, earlier = null, ref, onMouseDown, onClick }: Props) {
+  // Items added above move the first index down with them, in the render that adds them
+  const [top, setTop] = useState({ items, first: FIRST_ITEM_INDEX });
+  let firstItemIndex = top.first;
+  if (top.items !== items) {
+    firstItemIndex -= addedAbove(top.items, items);
+    setTop({ items, first: firstItemIndex });
+  }
+  const context = useMemo((): ListContext => ({ earlier }), [earlier]);
+
   // Open rows by item key: kept here, not in the row, so a row scrolled away and back stays open
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const toggle = useCallback((key: string) => setExpanded(prev => {
@@ -130,6 +172,8 @@ export function TranscriptList({ items, ref, onMouseDown, onClick }: Props) {
         scrollerRef={scrollerRef}
         className="project-messages transcript-list"
         data={items}
+        firstItemIndex={firstItemIndex}
+        context={context}
         computeItemKey={itemKey}
         itemContent={renderItem}
         components={components}

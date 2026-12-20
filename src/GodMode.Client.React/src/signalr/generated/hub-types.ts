@@ -387,6 +387,25 @@ export interface DeleteProjectResult {
   Left?: string | null;
 }
 
+/**
+ * A read of a project's output before the lines a client holds, as IProjectHub.GetEarlierOutput gives it
+ * (issue #621). The output is in parts, each from a compaction (its `system/compact_boundary` line) to the
+ * next, the first from the start.
+ */
+export interface EarlierOutput {
+  /**
+   * The output generation read. Another than the one asked for: the output started over, and nothing was
+   * read.
+   */
+  Generation: string;
+  /** Where Lines start in `output.jsonl`: the next read goes on before it. 0 is the file's start. */
+  FromOffset: number;
+  /** Whether FromOffset is where the part starts: its compaction's line, or the file's start. */
+  PartStart: boolean;
+  /** The lines from FromOffset up to the offset asked for, oldest first. */
+  Lines: OutputLine[];
+}
+
 /** A decision an overseer asked the user for: ProjectStatus.Escalation. */
 export interface Escalation {
   /** When it asked. */
@@ -1109,9 +1128,19 @@ export interface IProjectHub {
    * Subscribes to a project's output. The server replays output.jsonl from fromOffset in
    * IProjectHubClient.OutputBatch messages, sends IProjectHubClient.OutputReplayComplete, and only then live
    * lines, so each line arrives once and in order. fromOffset is the offset of the last line the client has
-   * (0 for everything; an offset inside a line snaps forward to the next line), or -N for the last N turns.
+   * (0 for everything; an offset inside a line snaps forward to the next line), -N for the last N turns, or
+   * IProjectHub.FromLastCompaction for the output from the last compaction on (issue #621).
    */
   SubscribeProject(projectId: string, fromOffset: number, subscriptionId: string, generation: string | null): Promise<void>;
+  /**
+   * The output just before beforeOffset, back to the compaction before it or the start (issue #621): what the
+   * app's "Show earlier" adds above the lines it holds, which start at beforeOffset. Not a subscription: one
+   * bounded read, the latest lines of the part first; while EarlierOutput.PartStart is false, the next read
+   * goes on before its EarlierOutput.FromOffset. Read in generation only: in any other (the output started
+   * over) it has no lines, and names the generation it is. Fails for a project the server does not track, and
+   * for an offset inside a line.
+   */
+  GetEarlierOutput(projectId: string, generation: string, beforeOffset: number): Promise<EarlierOutput>;
   /**
    * What claude said in the project's last `turns` turns, oldest first, read from its `output.jsonl` whatever
    * the project waits on, or whether it waits at all: the read the fleet's `read` tool gives. The last turn

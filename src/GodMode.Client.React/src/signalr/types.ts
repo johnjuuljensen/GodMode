@@ -65,3 +65,9 @@ export interface ClaudeMessage {
    */
   commandNote?: 'summary' | 'stdout' | 'silentResult';
 }
+
+/**
+ * The SubscribeProject offset that replays from the last compaction (#621): from its `system/compact_boundary`
+ * line on, or all of the output when it has none. IProjectHub.FromLastCompaction on the server (int.MinValue).
+ */
+export const FROM_LAST_COMPACTION = -2147483648;

@@ -18,6 +18,16 @@ export interface OutputMessage {
   message: ClaudeMessage;
 }
 
+/** A read of the output before the lines held (#621), as GetEarlierOutput gives it: see EarlierOutput. */
+export interface EarlierOutputRead {
+  generation: string;
+  /** Where the lines start: the next read goes on before it. 0 is the start of the file. */
+  fromOffset: number;
+  /** Whether fromOffset is where the part starts: its compaction's line, or the start of the file. */
+  partStart: boolean;
+  lines: OutputMessage[];
+}
+
 export interface HubCallbacks {
   /** A live line, after the subscription's replay is complete. */
   onOutputReceived?: (projectId: string, line: OutputMessage) => void;
@@ -359,6 +369,18 @@ export class GodModeHub {
    */
   async subscribeProject(projectId: string, fromOffset: number, subscriptionId: string, generation: string | null): Promise<void> {
     await this.invoke('SubscribeProject', projectId, fromOffset, subscriptionId, generation);
+  }
+
+  /**
+   * The output before beforeOffset (where the lines held start), in generation: a bounded read of the part it is in,
+   * its latest lines; read on before fromOffset until partStart. In another generation it has no lines (#621).
+   */
+  async getEarlierOutput(projectId: string, generation: string, beforeOffset: number): Promise<EarlierOutputRead> {
+    const read = await this.invoke('GetEarlierOutput', projectId, generation, beforeOffset);
+    return {
+      generation: read.Generation, fromOffset: read.FromOffset, partStart: read.PartStart,
+      lines: read.Lines.map(l => ({ offset: l.Offset, message: parseClaudeMessage(l.RawJson) })),
+    };
   }
 
   async unsubscribeProject(projectId: string): Promise<void> {

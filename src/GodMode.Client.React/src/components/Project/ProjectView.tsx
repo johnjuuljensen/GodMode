@@ -48,6 +48,14 @@ export function ProjectView({ serverId, projectId }: Props) {
 
   // Loading until the server says the replay is complete, unless a transcript is already held
   const transcriptPhase = useAppStore(s => s.transcripts[transcriptKey(serverId, projectId)]?.phase);
+  // Opened from the last compaction, there may be output before the lines held: "Show earlier" adds it, a part at a time (#621)
+  const prepended = useAppStore(s => s.transcripts[transcriptKey(serverId, projectId)]?.prepended ?? 0);
+  const hasEarlier = useAppStore(s => (s.transcripts[transcriptKey(serverId, projectId)]?.start ?? 0) > 0);
+  const loadingEarlier = useAppStore(s => s.transcripts[transcriptKey(serverId, projectId)]?.loadingEarlier ?? false);
+  const showEarlierOutput = useAppStore(s => s.showEarlierOutput);
+  const earlier = useMemo(() => hasEarlier
+    ? { loading: loadingEarlier, onShow: () => { showEarlierOutput(serverId, projectId).catch(err => console.error('[ProjectView] show earlier failed:', err)); } }
+    : null, [hasEarlier, loadingEarlier, showEarlierOutput, serverId, projectId]);
   const phase: 'loading' | 'ready' = transcriptPhase !== 'live' && outputMessages.length === 0 ? 'loading' : 'ready';
   const subscribeOutput = useAppStore(s => s.subscribeOutput);
   const unsubscribeOutput = useAppStore(s => s.unsubscribeOutput);
@@ -86,7 +94,7 @@ export function ProjectView({ serverId, projectId }: Props) {
 
   // Built incrementally: a new line adds its items, and every other item stays the same object
   const [buildTranscript] = useState(createTranscriptBuilder);
-  const transcript = useMemo(() => buildTranscript(outputMessages), [buildTranscript, outputMessages]);
+  const transcript = useMemo(() => buildTranscript(outputMessages, prepended), [buildTranscript, outputMessages, prepended]);
   const visibleItems = useMemo(
     () => simpleView ? transcript.filter(isConversation) : transcript,
     [transcript, simpleView],
@@ -263,7 +271,7 @@ Click to stop` : canStop ? 'Click to stop' : canResume ? 'Click to resume' : sta
       )}
 
       {!notFound && phase === 'ready' && shownItems.length > 0 ? (
-        <TranscriptList ref={transcriptRef} key={transcriptKey(serverId, projectId)} items={shownItems} {...clickToCompose} />
+        <TranscriptList ref={transcriptRef} key={transcriptKey(serverId, projectId)} items={shownItems} earlier={earlier} {...clickToCompose} />
       ) : (
         <div className="project-messages" {...clickToCompose}>
           <div className="project-messages-empty">
