@@ -5,7 +5,7 @@
  * failConnect. Each test file still mocks '../signalr/hub' and '../services/hostApi' itself (vi.mock
  * is hoisted per file).
  */
-import type { ConnectionState, HubCallbacks, OutputMessage } from '../signalr/hub';
+import type { ConnectionState, EarlierOutputRead, HubCallbacks, OutputMessage } from '../signalr/hub';
 import type {
   AccountUsage, CreateProjectResult, DeleteProjectResult, PermissionDecision, PermissionDetail, ProjectSummary, ProjectRootInfo, ProfileInfo, ProjectState, ProjectStatus, ServerInfo,
   UnmanagedFolder, Importance,
@@ -150,6 +150,30 @@ export class FakeHub {
     this.callbacks.onOutputRestarted?.(projectId, generation);
   }
   async unsubscribeProject(projectId: string) { this.invoke(); this.unsubscriptions.push(projectId); }
+
+  /**
+   * Each project's output.jsonl as GetEarlierOutput reads it (#621): its lines, `line(n)` ending at n, and where its parts
+   * start (its compactions' lines; the first part starts at 0). A read takes at most `earlierReadLines` lines.
+   */
+  outputs: Record<string, { ends: number[]; partStarts: number[] }> = {};
+  earlierReadLines = 1000;
+  /** Every GetEarlierOutput, in order. */
+  earlierReads: { projectId: string; generation: string; beforeOffset: number }[] = [];
+  /** Run as each read is answered: a test's live lines, landing while "Show earlier" reads. */
+  onEarlierRead?: () => void;
+  async getEarlierOutput(projectId: string, generation: string, beforeOffset: number): Promise<EarlierOutputRead> {
+    this.invoke();
+    this.earlierReads.push({ projectId, generation, beforeOffset });
+    await flush();
+    this.onEarlierRead?.();
+    if (generation !== this.generationOf(projectId)) return { generation: this.generationOf(projectId), fromOffset: beforeOffset, partStart: true, lines: [] };
+    const { ends, partStarts } = this.outputs[projectId] ?? { ends: [], partStarts: [] };
+    const startOf = (end: number) => ends.filter(e => e < end).at(-1) ?? 0;
+    const partStart = Math.max(0, ...partStarts.filter(p => p < beforeOffset));
+    const read = ends.filter(e => e <= beforeOffset && startOf(e) >= partStart).slice(-this.earlierReadLines);
+    const fromOffset = read.length > 0 ? startOf(read[0]) : beforeOffset;
+    return { generation, fromOffset, partStart: fromOffset === partStart, lines: read.map(line) };
+  }
   /** When set, ReplyAndResume fails with it, as the server's HubException does (a slash command it does not pass). */
   refuseReply?: string;
   async replyAndResume(projectId: string, text: string) {

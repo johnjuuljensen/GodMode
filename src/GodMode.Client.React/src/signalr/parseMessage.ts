@@ -246,17 +246,20 @@ export function buildTranscript(messages: readonly ClaudeMessage[]): TranscriptI
 /**
  * A transcript kept up to date as messages are appended: given the same array with more on the
  * end, it adds only what is new, and every item that did not change is the same object as before
- * (so a memoized row does not re-render). Any other array is built from scratch.
+ * (so a memoized row does not re-render). Any other array is built from scratch. A message's items
+ * are keyed by its index less `base`: messages added above (#621's "Show earlier", `base` of them)
+ * key back from 0, so the ones that were there keep their keys, and a row stays open.
  */
-export function createTranscriptBuilder(): (messages: readonly ClaudeMessage[]) => TranscriptItem[] {
+export function createTranscriptBuilder(): (messages: readonly ClaudeMessage[], base?: number) => TranscriptItem[] {
   let seen: readonly ClaudeMessage[] = [];
+  let seenBase = 0;
   let items: TranscriptItem[] = [];
   // Every tool call by its id, with the call it is nested in (none at the top level)
   let calls = new Map<string, { item: ToolCallItem; parentId: string | null }>();
   let topIndex = new Map<string, number>();
 
-  return messages => {
-    const extends_ = seen.length > 0 && messages.length >= seen.length
+  return (messages, base = 0) => {
+    const extends_ = seen.length > 0 && base === seenBase && messages.length >= seen.length
       && messages[0] === seen[0] && messages[seen.length - 1] === seen[seen.length - 1];
     if (!extends_) {
       seen = [];
@@ -297,7 +300,7 @@ export function createTranscriptBuilder(): (messages: readonly ClaudeMessage[]) 
     for (let i = seen.length; i < messages.length; i++) {
       const message = messages[i];
       const parentId = message.parentToolUseId ?? null;
-      for (const item of messageItems(message, `${i}`)) {
+      for (const item of messageItems(message, `${i - base}`)) {
         if (item.kind === 'attach') {
           const call = calls.get(item.toolUseId)?.item;
           if (call) {
@@ -316,6 +319,7 @@ export function createTranscriptBuilder(): (messages: readonly ClaudeMessage[]) 
     }
 
     seen = messages;
+    seenBase = base;
     items = next;
     return items;
   };

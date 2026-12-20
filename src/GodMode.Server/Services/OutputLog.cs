@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using GodMode.ProjectFiles;
 using GodMode.Server.Models;
+using GodMode.Shared.Hubs;
 using GodMode.Shared.Models;
 
 namespace GodMode.Server.Services;
@@ -150,6 +151,8 @@ public static class OutputLog
     /// An offset from another generation is not from it either; the subscription replaces it with 0 before asking.</item>
     /// <item>Negative, <c>-N</c>: the last N turns. That is after the Nth-last <c>result</c> line, not counting one that ends the file, or 0 if there are fewer.
     /// The file is read from its end, back only as far as those turns go.</item>
+    /// <item><see cref="IProjectHub.FromLastCompaction"/>: where the last part starts, its last <c>system/compact_boundary</c> line (so the marker is
+    /// replayed), or 0 when it has none. The file is read from its end, back to that line: all of it when there is none.</item>
     /// </list>
     /// </summary>
     public static async Task<long> StartAsync(string statePath, long fromOffset, CancellationToken ct = default)
@@ -165,6 +168,7 @@ public static class OutputLog
     internal static async Task<long> StartAsync(Stream stream, long fromOffset, CancellationToken ct = default)
     {
         if (fromOffset == 0) return 0;
+        if (fromOffset == IProjectHub.FromLastCompaction) return await PartStartAsync(stream, LastLineEnd(stream), ct);
         if (fromOffset < 0) return await TailStartAsync(stream, -fromOffset, ct);
         if (fromOffset > stream.Length) return 0;
 
@@ -290,10 +294,90 @@ public static class OutputLog
         // not counted, and the Nth-last of the others is where the last N turns start
         var lastEnd = LastLineEnd(stream);
         var results = 0L;
-        await foreach (var line in ReadLinesBackwardAsync(stream, lastEnd, ct))
+        await foreach (var (line, _) in ReadLinesBackwardAsync(stream, lastEnd, ct))
             if (line.Offset != lastEnd && IsResult(line.RawJson) && ++results == turns)
                 return line.Offset;
         return 0;
+    }
+
+    // ── Parts: the output between two compactions ──
+
+    /// <summary>
+    /// Where the part that ends at <paramref name="end"/> starts: the start of the last <c>system/compact_boundary</c> line
+    /// that ends at or before it, else 0. A part starts with its compaction's line, so a part's own marker is in it.
+    /// </summary>
+    private static async Task<long> PartStartAsync(Stream stream, long end, CancellationToken ct)
+    {
+        await foreach (var (line, start) in ReadLinesBackwardAsync(stream, end, ct))
+            if (IsCompactBoundary(line.RawJson)) return start;
+        return 0;
+    }
+
+    /// <summary>
+    /// The output just before <paramref name="beforeOffset"/> (a line boundary, where the lines a client holds start), back to the
+    /// start of its part (<see cref="PartStartAsync"/>): what the app's "Show earlier" adds above them, a bounded read at a time.
+    /// A read takes at most <see cref="MaxBatchLines"/> lines or about <see cref="MaxBatchBytes"/> bytes, the last ones first: when
+    /// it stops short of the part's start, the next read goes on from its <see cref="EarlierOutput.FromOffset"/>. A read before 0 has
+    /// no lines; one past the file's end (the file is not the one the client's offset is from) has none either, and is the part's start.
+    /// Blank lines are skipped, as in a replay.
+    /// </summary>
+    public static async Task<(long FromOffset, bool PartStart, IReadOnlyList<OutputLine> Lines)> EarlierAsync(
+        string statePath, long beforeOffset, CancellationToken ct = default)
+    {
+        var path = PathOf(statePath);
+        if (beforeOffset <= 0 || !File.Exists(path)) return (0, true, []);
+
+        await using var stream = OpenRead(path);
+        return await EarlierAsync(stream, beforeOffset, ct);
+    }
+
+    /// <summary><see cref="EarlierAsync(string, long, CancellationToken)"/> in the file open as <paramref name="stream"/>.</summary>
+    internal static async Task<(long FromOffset, bool PartStart, IReadOnlyList<OutputLine> Lines)> EarlierAsync(
+        Stream stream, long beforeOffset, CancellationToken ct = default)
+    {
+        if (beforeOffset <= 0) return (0, true, []);
+        if (beforeOffset > LastLineEnd(stream)) return (beforeOffset, true, []);
+        stream.Position = beforeOffset - 1;
+        if (stream.ReadByte() != NewLine)
+            throw new ArgumentException($"Offset {beforeOffset} is inside a line of output.jsonl, not where one starts.", nameof(beforeOffset));
+
+        var lines = new List<OutputLine>();
+        var bytes = 0;
+        var from = beforeOffset;
+        await foreach (var (line, start) in ReadLinesBackwardAsync(stream, beforeOffset, ct))
+        {
+            from = start;
+            if (!string.IsNullOrWhiteSpace(line.RawJson))
+            {
+                lines.Add(line);
+                bytes += line.RawJson.Length;
+            }
+            if (start == 0 || IsCompactBoundary(line.RawJson)) return (from, true, Reversed(lines));
+            if (lines.Count >= MaxBatchLines || bytes >= MaxBatchBytes) return (from, false, Reversed(lines));
+        }
+        return (from, true, Reversed(lines));
+
+        static List<OutputLine> Reversed(List<OutputLine> lines)
+        {
+            lines.Reverse();
+            return lines;
+        }
+    }
+
+    /// <summary>Whether the line is claude's <c>system/compact_boundary</c>: a compaction, where a part starts.</summary>
+    private static bool IsCompactBoundary(string line)
+    {
+        // Most lines are not: no parse for those
+        if (!line.Contains($"\"{StatusUpdater.CompactBoundarySubtype}\"", StringComparison.Ordinal)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("type", out var type) && type.ValueEquals("system")
+                && root.TryGetProperty("subtype", out var subtype) && subtype.ValueEquals(StatusUpdater.CompactBoundarySubtype);
+        }
+        catch (JsonException) { return false; }
     }
 
     /// <summary>
@@ -324,7 +408,7 @@ public static class OutputLog
         // Read backwards: the turn being read is complete once the result before it (or the file's start) is reached
         var replies = new List<AssistantReply>();
         (string? Text, bool Finished, bool IsError, string ResultText)? turn = null;
-        await foreach (var line in ReadLinesBackwardAsync(stream, LastLineEnd(stream), ct))
+        await foreach (var (line, _) in ReadLinesBackwardAsync(stream, LastLineEnd(stream), ct))
         {
             if (ReplyLine(line.RawJson) is not { } read) continue;
             if (read.IsResult)
@@ -386,10 +470,10 @@ public static class OutputLog
 
     /// <summary>
     /// The complete lines that end at or before <paramref name="end"/> (a line boundary), last first,
-    /// each as <see cref="ReadLinesAsync"/> gives it. The stream is read backwards a block at a time,
-    /// so only as far back as the caller keeps asking.
+    /// each as <see cref="ReadLinesAsync"/> gives it, with the offset it starts at. The stream is read
+    /// backwards a block at a time, so only as far back as the caller keeps asking.
     /// </summary>
-    private static async IAsyncEnumerable<OutputLine> ReadLinesBackwardAsync(Stream stream, long end,
+    private static async IAsyncEnumerable<(OutputLine Line, long Start)> ReadLinesBackwardAsync(Stream stream, long end,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         if (end <= 0) yield break;
@@ -410,7 +494,7 @@ public static class OutputLog
                 var newLine = textEnd > 0 ? Array.LastIndexOf(buffer, NewLine, textEnd - 1, textEnd) : -1;
                 parts.Add(buffer[(newLine + 1)..textEnd]);
                 if (newLine < 0) break;
-                yield return JoinLine(lineEnd, parts);
+                yield return (JoinLine(lineEnd, parts), blockStart + newLine + 1);
                 parts.Clear();
                 lineEnd = blockStart + newLine + 1;
                 textEnd = newLine;
@@ -419,7 +503,7 @@ public static class OutputLog
             // The file's first line starts at 0
             if (blockStart == 0)
             {
-                yield return JoinLine(lineEnd, parts);
+                yield return (JoinLine(lineEnd, parts), 0);
                 yield break;
             }
             blockEnd = blockStart;

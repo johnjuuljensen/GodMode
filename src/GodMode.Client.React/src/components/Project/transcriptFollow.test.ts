@@ -1,6 +1,6 @@
 /** When the transcript keeps to its latest item, and how many items the reader has not seen (#134) */
 import { describe, expect, it } from 'vitest';
-import { AT_BOTTOM_PX, countNewItems, followAfterScroll, isAtBottom } from './transcriptFollow';
+import { addedAbove, AT_BOTTOM_PX, countNewItems, followAfterScroll, isAtBottom } from './transcriptFollow';
 
 // A 1000px list in a 400px viewport: 600 is the bottom
 const at = (scrollTop: number, scrollHeight = 1000) => ({ scrollTop, scrollHeight, clientHeight: 400 });
@@ -58,5 +58,22 @@ describe('countNewItems', () => {
   it('is 0 when nothing was seen or the item seen is filtered out', () => {
     expect(countNewItems(items, null)).toBe(0);
     expect(countNewItems(items, 'gone')).toBe(0);
+  });
+});
+
+describe('addedAbove', () => {
+  const keys = (...k: string[]) => k.map(key => ({ key }));
+
+  it('is where the first item that was there is now, once items are added above it (#621)', () => {
+    expect(addedAbove(keys('0', '1'), keys('-2', '-1', '0', '1', '2'))).toBe(2);
+    // A result whose call was not held is absorbed by the call added above: the next item that was there counts
+    expect(addedAbove(keys('0.1', '1', '2'), keys('-1', '1', '2'))).toBe(1);
+  });
+
+  it('is 0 for items added below only, for a list started over, and for an empty one', () => {
+    expect(addedAbove(keys('0', '1'), keys('0', '1', '2'))).toBe(0);
+    expect(addedAbove(keys('a', 'b'), keys('x', 'y'))).toBe(0);
+    expect(addedAbove([], keys('0'))).toBe(0);
+    expect(addedAbove(keys('0'), [])).toBe(0);
   });
 });

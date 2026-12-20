@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using GodMode.Server.Models;
+using GodMode.Shared.Hubs;
 using GodMode.Shared.Models;
 using Xunit.Abstractions;
 using GodMode.Server.Services;
@@ -228,6 +229,109 @@ public sealed class OutputLogTests : IDisposable
         _output.WriteLine($"tail of the last 2 turns of a {length:N0}-byte output.jsonl: read {stream.BytesRead:N0} bytes");
         Assert.Equal(length - 2 * turn.Length, start);
         Assert.True(stream.BytesRead < 1024 * 1024, $"reading the last 2 turns of a {length:N0}-byte file read {stream.BytesRead:N0} bytes");
+    }
+
+    // ── Parts: from the last compaction, and "Show earlier" (#621) ──
+
+    private const string Boundary = "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"compact_metadata\":{\"trigger\":\"auto\",\"pre_tokens\":367441}}";
+
+    /// <summary>
+    /// The file's parts by the definition read forwards through it, first first: each from the start of a compact_boundary line
+    /// (or 0) up to the next one, as its non-blank lines.
+    /// </summary>
+    private static List<(long Start, List<(long Offset, string Json)> Lines)> PartsByDefinition(byte[] file)
+    {
+        var parts = new List<(long Start, List<(long, string)> Lines)> { (0, []) };
+        for (int start = 0, newLine; (newLine = Array.IndexOf(file, (byte)'\n', start)) >= 0; start = newLine + 1)
+        {
+            var text = Encoding.UTF8.GetString(file, start, newLine - start).TrimEnd('\r');
+            if (text.Contains("\"subtype\":\"compact_boundary\"") && start > 0) parts.Add((start, []));
+            if (text.Trim().Length > 0) parts[^1].Lines.Add((newLine + 1, text));
+        }
+        return parts;
+    }
+
+    public static TheoryData<string, string> PartFiles => new()
+    {
+        { "no compaction", $"{Init}\n{Assistant("a")}\n{Result}\n{Assistant("b")}\n{Result}\n" },
+        { "a compaction as the last line", $"{Init}\n{Assistant("a")}\n{Result}\n{Boundary}\n" },
+        { "a compaction as the first line", $"{Boundary}\n{Assistant("a")}\n{Result}\n" },
+        { "several compactions", $"{Init}\n{Assistant("a")}\n{Result}\n{Boundary}\n{Assistant("b")}\n{Result}\n{Boundary}\n{Assistant("c")}\n{Result}\n{Boundary}\n{Assistant("d")}\n" },
+        { "two compactions in a row", $"{Assistant("a")}\n{Boundary}\n{Boundary}\n{Assistant("b")}\n" },
+        { "CRLF and blank lines", $"{Assistant("a")}\r\n\r\n{Boundary}\r\n{Assistant("b")}\r\n\r\n{Boundary}\r\n\r\n" },
+        { "compact_boundary as text is no compaction", $"{Assistant("a")}\n{Assistant("compact_boundary")}\n{Assistant("b")}\n" },
+        { "lines longer than a block and a batch", $"{Assistant(new string('x', 1_200_000))}\n{Boundary}\n{Assistant(new string('é', 70_000))}\n{Assistant(new string('y', 1_100_000))}\n{Result}\n" },
+        { "a part of more lines than a batch", string.Concat(Enumerable.Range(0, 2500).Select(i => $"{Assistant($"a{i}")}\n")) + $"{Boundary}\n{Assistant("b")}\n" },
+        { "empty", "" },
+    };
+
+    [Theory]
+    [MemberData(nameof(PartFiles))]
+    public async Task FromLastCompaction_StartsAtTheLastPart_AndEarlierReadsEachPartBefore_InOrder_ToTheStart(string file, string text)
+    {
+        WriteFile(text);
+        var parts = PartsByDefinition(File.ReadAllBytes(FilePath));
+
+        var start = await OutputLog.StartAsync(_statePath, IProjectHub.FromLastCompaction);
+        Assert.True(parts[^1].Start == start, $"{file}: the replay starts at {start}, not {parts[^1].Start}");
+        Assert.Equal(parts[^1].Lines, await ReadAllAsync(start));
+
+        // Each "Show earlier", back from where the lines held start: a part, in reads that end where the one before began
+        for (var part = parts.Count - 2; part >= 0; part--)
+        {
+            var lines = new List<(long, string)>();
+            var reads = 0;
+            for (var partStart = false; !partStart; reads++)
+            {
+                (var from, partStart, var read) = await OutputLog.EarlierAsync(_statePath, start);
+                Assert.True(from < start, $"{file}: a read before {start} went on from {from}");
+                if (read.Count > 0) Assert.True(read[^1].Offset <= start && read[0].Offset > from, $"{file}: a read before {start} from {from} has lines outside it");
+                lines.InsertRange(0, read.Select(l => (l.Offset, l.RawJson)));
+                start = from;
+            }
+            Assert.True(parts[part].Start == start, $"{file}: part {part} starts at {start}, not {parts[part].Start}");
+            Assert.Equal(parts[part].Lines, lines);
+            _output.WriteLine($"{file}: part {part}, {lines.Count} lines in {reads} reads");
+        }
+        Assert.Equal(0, start);
+        Assert.Equal((0, true, 0), await EarlierAsync(0));
+    }
+
+    private async Task<(long From, bool PartStart, int Lines)> EarlierAsync(long before)
+    {
+        var (from, partStart, lines) = await OutputLog.EarlierAsync(_statePath, before);
+        return (from, partStart, lines.Count);
+    }
+
+    [Fact]
+    public async Task Earlier_FromInsideALine_IsRefused_AndFromPastTheEnd_ReadsNothing()
+    {
+        WriteFile($"{Assistant("a")}\n{Boundary}\n{Assistant("b")}\n");
+
+        await Assert.ThrowsAsync<ArgumentException>(() => OutputLog.EarlierAsync(_statePath, 3));
+        Assert.Equal((1000, true, 0), await EarlierAsync(1000));
+    }
+
+    [Fact]
+    public async Task FromLastCompaction_OfA25MBFile_ReadsOnlyTheLastPart()
+    {
+        // As the measured overseer's: 24 MB before its last compaction, a part of 1 MB after it
+        var block = Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 9).Select(_ => $"{Assistant(new string('z', 10_000))}\n")) + $"{Result}\n");
+        await using (var writer = File.Create(FilePath))
+        {
+            for (var i = 0; i < 24 * 1024 * 1024 / block.Length; i++) writer.Write(block);
+            writer.Write(Encoding.UTF8.GetBytes($"{Boundary}\n"));
+            for (var i = 0; i < 1024 * 1024 / block.Length; i++) writer.Write(block);
+        }
+        var length = new FileInfo(FilePath).Length;
+        var expected = PartsByDefinition(File.ReadAllBytes(FilePath))[^1].Start;
+
+        await using var stream = new CountingStream(new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 1, useAsync: true));
+        var start = await OutputLog.StartAsync(stream, IProjectHub.FromLastCompaction);
+
+        _output.WriteLine($"the last compaction of a {length:N0}-byte output.jsonl: at {start:N0}, read {stream.BytesRead:N0} bytes");
+        Assert.Equal(expected, start);
+        Assert.True(stream.BytesRead < 2 * (length - start), $"finding the last compaction read {stream.BytesRead:N0} bytes");
     }
 
     // ── Last replies (the fleet's read, voice's last answer) ──

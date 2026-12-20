@@ -8,7 +8,7 @@ import type {
   AccountUsage, ProjectSummary, ProjectStatus, ClaudeMessage, PermissionDecision, PermissionDetail, AttentionItem, Importance,
 } from '../signalr/types';
 import * as api from '../services/hostApi';
-import type { AddServerRequest } from '../signalr/types';
+import { FROM_LAST_COMPACTION, type AddServerRequest } from '../signalr/types';
 import { projectKey, type ProjectKey } from './projectKey';
 import {
   rebuildHierarchy, inProfile, SIDEBAR_GROUP_ORDER, DEFAULT_GROUP_BY,
@@ -87,9 +87,20 @@ export interface OutputPosition {
 export interface Transcript extends OutputPosition {
   messages: ClaudeMessage[];
   phase: 'idle' | 'replaying' | 'live';
+  /**
+   * Where the lines held start in output.jsonl (#621): a transcript opens from the last compaction, and "Show earlier"
+   * adds the part before it above. 0 when they start at the file's start, and while nothing is held.
+   */
+  start: number;
+  /** How many of the messages were added above since the transcript was last filled: their keys count back from 0. */
+  prepended: number;
+  /** Whether a "Show earlier" read is under way. */
+  loadingEarlier: boolean;
 }
 
-const emptyTranscript: Transcript = { messages: [], offset: 0, generation: null, subscription: null, phase: 'idle' };
+const emptyTranscript: Transcript = {
+  messages: [], offset: 0, generation: null, subscription: null, phase: 'idle', start: 0, prepended: 0, loadingEarlier: false,
+};
 
 /** The ids this page gives its subscriptions: unique on the page, which is all a connection needs. */
 let subscriptions = 0;
@@ -135,17 +146,23 @@ interface ReplayOf {
 /**
  * Appends the lines past the transcript's offset, so a line received twice is kept once. A batch
  * from offset 0, or in another generation, is the whole file, so what was held is dropped first; a
- * batch that starts past the offset would leave a gap, and is not applied.
+ * batch that starts past the offset would leave a gap, and is not applied, unless nothing is held:
+ * a replay from the last compaction (#621) starts where that is, and so do the lines held.
  */
 function appendLines(t: Transcript, lines: OutputMessage[], batch?: ReplayOf & { fromOffset: number }): { transcript: Transcript; fresh: OutputMessage[] } {
   const base = batch && (batch.fromOffset === 0 || batch.generation !== t.generation)
-    ? { ...t, messages: [], offset: 0, generation: batch.generation }
+    ? { ...t, messages: [], offset: 0, start: 0, prepended: 0, generation: batch.generation }
     : t;
-  if (batch && batch.fromOffset > base.offset) return { transcript: t, fresh: [] };
-  const fresh = lines.filter(l => l.offset > base.offset);
+  const holdsNothing = base.offset === 0 && base.messages.length === 0;
+  if (batch && batch.fromOffset > base.offset && !holdsNothing) return { transcript: t, fresh: [] };
+  const from = batch && holdsNothing ? batch.fromOffset : base.offset;
+  const fresh = lines.filter(l => l.offset > from);
   if (fresh.length === 0) return { transcript: base, fresh };
   const added = fresh.map(l => l.message);
-  return { transcript: { ...base, messages: [...base.messages, ...added], offset: fresh[fresh.length - 1].offset }, fresh };
+  return {
+    transcript: { ...base, messages: [...base.messages, ...added], offset: fresh[fresh.length - 1].offset, start: holdsNothing ? from : base.start },
+    fresh,
+  };
 }
 
 // ── Pending sends (#383) ───────────────────────────────────────
@@ -285,10 +302,16 @@ interface AppState {
   // open one whenever its server connects, from its own offset (#171)
   transcripts: Record<ProjectKey, Transcript>;
   /**
-   * Opens a project's output, resuming from the offset of the transcript held (0 if none). Resolves
-   * after the replay; while not connected, at once, and the store subscribes when the server connects.
+   * Opens a project's output, resuming from the offset of the transcript held, or, holding none, from the last
+   * compaction (#621). Resolves after the replay; while not connected, at once, and the store subscribes when the
+   * server connects.
    */
   subscribeOutput: (serverId: string, projectId: string) => Promise<void>;
+  /**
+   * "Show earlier" (#621): adds the part of the output before the transcript's lines above them, back to the
+   * compaction before it or the file's start. One part per call; nothing while one is loading, or at the start.
+   */
+  showEarlierOutput: (serverId: string, projectId: string) => Promise<void>;
   /** Stops a project's live output. The transcript is kept, to resume from. */
   unsubscribeOutput: (serverId: string, projectId: string) => Promise<void>;
   /** Opens a tile on the last `turns` turns of a project's output (tileMessages, not a transcript). */
@@ -921,7 +944,7 @@ export const useAppStore = create<AppState>((set, get) => {
           if (held && answers(held, subscription)) {
             // Another generation, or output.jsonl shorter than what is held: the transcript is not from this file
             const transcript: Transcript = generation !== held.generation || offset < held.offset
-              ? { ...emptyTranscript, offset, generation, subscription, phase: 'live' }
+              ? { ...emptyTranscript, offset, generation, subscription, phase: 'live', start: offset }
               : { ...held, phase: 'live' };
             updates.transcripts = { ...state.transcripts, [key]: transcript };
             const sel = state.selectedProject;
@@ -947,7 +970,7 @@ export const useAppStore = create<AppState>((set, get) => {
           const updates: Partial<AppState> = {};
           const held = state.transcripts[key];
           if (held?.phase === 'live') {
-            updates.transcripts = { ...state.transcripts, [key]: { ...held, messages: [], offset: 0, generation } };
+            updates.transcripts = { ...state.transcripts, [key]: { ...held, messages: [], offset: 0, start: 0, prepended: 0, generation } };
             // A /clear sent from here is done: its output started over
             const pending = state.pendingSends[key];
             if (pending) updates.pendingSends = withPending(state.pendingSends, key, pending.filter(p => !p.text.trimStart().startsWith('/')));
@@ -1079,7 +1102,8 @@ export const useAppStore = create<AppState>((set, get) => {
     set(state => ({ transcripts: { ...state.transcripts, [key]: { ...held, phase: 'replaying', subscription } } }));
     if (!subscription) return;
     try {
-      await conn.hub.subscribeProject(projectId, held.offset, subscription, held.generation);
+      // Holding nothing, it opens from the last compaction: "Show earlier" reads what came before (#621)
+      await conn.hub.subscribeProject(projectId, held.offset > 0 ? held.offset : FROM_LAST_COMPACTION, subscription, held.generation);
     } catch (err) {
       // Refused (the server has no such project yet, say): open and unsubscribed again, so it is
       // subscribed afresh when the project is created or the server next connects
@@ -1087,6 +1111,45 @@ export const useAppStore = create<AppState>((set, get) => {
         ? { transcripts: { ...state.transcripts, [key]: { ...state.transcripts[key], subscription: null } } }
         : {});
       throw err;
+    }
+  },
+  showEarlierOutput: async (serverId, projectId) => {
+    const conn = get().getConnection(serverId);
+    const key = projectKey(serverId, projectId);
+    const held = get().transcripts[key];
+    if (conn?.connectionState !== 'connected' || !held || held.start <= 0 || held.generation === null || held.loadingEarlier) return;
+    const { start, generation } = held;
+    /** Changes the transcript; the lines read are added only while its lines are in the same file and still start where they did. */
+    const update = (change: (t: Transcript, same: boolean) => Partial<Transcript>) => set(state => {
+      const t = state.transcripts[key];
+      if (!t) return {};
+      const transcript = { ...t, ...change(t, t.generation === generation && t.start === start) };
+      const sel = state.selectedProject;
+      const shown = sel?.serverId === serverId && sel.projectId === projectId && transcript.messages !== t.messages;
+      return { transcripts: { ...state.transcripts, [key]: transcript }, ...(shown ? { outputMessages: transcript.messages } : {}) };
+    });
+    update(() => ({ loadingEarlier: true }));
+    let earlier: { lines: OutputMessage[]; from: number } | null = null;
+    try {
+      // The part, in bounded reads from its latest lines back to its compaction (or the start)
+      let lines: OutputMessage[] = [];
+      for (let from = start, partStart = false; ;) {
+        const read = await conn.hub.getEarlierOutput(projectId, generation, from);
+        // The output started over (its OutputRestarted drops what is held), or the read went nowhere
+        if (read.generation !== generation || read.fromOffset >= from) break;
+        lines = [...read.lines, ...lines];
+        ({ fromOffset: from, partStart } = read);
+        if (partStart) {
+          earlier = { lines, from };
+          break;
+        }
+      }
+    } finally {
+      // Only lines before the first held, so none is held twice
+      const added = earlier?.lines.filter(l => l.offset <= start).map(l => l.message) ?? [];
+      update((t, same) => earlier && same
+        ? { messages: [...added, ...t.messages], start: earlier.from, prepended: t.prepended + added.length, loadingEarlier: false }
+        : { loadingEarlier: false });
     }
   },
   unsubscribeOutput: async (serverId, projectId) => {

@@ -167,13 +167,32 @@ public interface IProjectHub
     /// <see cref="IProjectHubClient.OutputBatch"/> messages, sends
     /// <see cref="IProjectHubClient.OutputReplayComplete"/>, and only then live lines, so each line
     /// arrives once and in order. fromOffset is the offset of the last line the client has (0 for
-    /// everything; an offset inside a line snaps forward to the next line), or -N for the last N turns.
+    /// everything; an offset inside a line snaps forward to the next line), -N for the last N turns,
+    /// or <see cref="FromLastCompaction"/> for the output from the last compaction on (issue #621).
     /// </summary>
     /// <param name="subscriptionId">Made up by the client, and echoed by this subscription's batches
     /// and complete, so a client that has subscribed again since can tell an older one's answer.</param>
     /// <param name="generation">The output generation the client's offset is in (null when it holds
     /// none). A positive offset in any other generation is not in this file: all of it is replayed, from 0.</param>
     Task SubscribeProject(string projectId, long fromOffset, string subscriptionId, string? generation);
+
+    /// <summary>
+    /// The <see cref="SubscribeProject"/> offset that replays from the last compaction (issue #621): from the start of the
+    /// output's last <c>system/compact_boundary</c> line, so its marker is replayed too, or from 0 when it has none. What
+    /// the app's chat view opens a project with when it holds nothing of it; <see cref="GetEarlierOutput"/> reads what came
+    /// before. Not a turn count: <c>int.MinValue</c>, which a JavaScript number holds exactly.
+    /// </summary>
+    const long FromLastCompaction = int.MinValue;
+
+    /// <summary>
+    /// The output just before <paramref name="beforeOffset"/>, back to the compaction before it or the start (issue #621): what
+    /// the app's "Show earlier" adds above the lines it holds, which start at <paramref name="beforeOffset"/>. Not a subscription:
+    /// one bounded read, the latest lines of the part first; while <see cref="EarlierOutput.PartStart"/> is false, the next read
+    /// goes on before its <see cref="EarlierOutput.FromOffset"/>. Read in <paramref name="generation"/> only: in any other (the
+    /// output started over) it has no lines, and names the generation it is. Fails for a project the server does not track, and
+    /// for an offset inside a line.
+    /// </summary>
+    Task<EarlierOutput> GetEarlierOutput(string projectId, string generation, long beforeOffset);
 
     /// <summary>
     /// What claude said in the project's last <c>turns</c> turns, oldest first, read from its

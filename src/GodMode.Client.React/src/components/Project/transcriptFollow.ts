@@ -30,3 +30,17 @@ export function countNewItems(items: readonly { key: string }[], lastSeenKey: st
     if (items[i].key === lastSeenKey) return items.length - 1 - i;
   return 0;
 }
+
+/**
+ * How many items were added above the ones before (#621's "Show earlier"): where the first of them still there is now.
+ * Keys are stable, so the rows that were there are found by key.
+ */
+export function addedAbove(before: readonly { key: string }[], after: readonly { key: string }[]): number {
+  if (before.length === 0 || after.length === 0 || before[0].key === after[0].key) return 0;
+  const at = new Map(after.map((item, i) => [item.key, i]));
+  for (const item of before) {
+    const i = at.get(item.key);
+    if (i !== undefined) return i;
+  }
+  return 0;
+}

@@ -23,6 +23,47 @@
   height: 12px;
 }
 
+/* "Show earlier" (#621): the list's top while there is output before it */
+.transcript-earlier {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 6px;
+}
+
+.transcript-earlier-button {
+  padding: 5px 14px;
+  background: var(--glass);
+  border: var(--border-width) var(--border-style) var(--glass-border);
+  border-radius: var(--radius-pill);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.transcript-earlier-button:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--glass-border-strong);
+}
+
+.transcript-earlier-button:disabled {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.transcript-earlier-button:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+@media (max-width: 768px) {
+  .transcript-earlier-button {
+    min-height: 44px;
+    padding: 0 18px;
+    font-size: 13px;
+  }
+}
+
 .ti {
   padding: 3px 0;
   font-size: 13px;
