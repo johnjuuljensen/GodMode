@@ -281,6 +281,20 @@ public class ProjectHub : Hub<IProjectHubClient>, IProjectHub
         }
     }
 
+    public async Task<EarlierOutput> GetEarlierOutput(string projectId, string generation, long beforeOffset)
+    {
+        _logger.LogInformation("Client {ConnectionId} reading the output of project {ProjectId} before offset {Offset} of generation {Generation}",
+            Context.ConnectionId, projectId, beforeOffset, generation);
+        try
+        {
+            return await _projectManager.EarlierOutputAsync(projectId, generation, beforeOffset);
+        }
+        catch (Exception ex) when (ex is KeyNotFoundException or ArgumentException)
+        {
+            throw new HubException(ex.Message);
+        }
+    }
+
     public async Task UnsubscribeProject(string projectId)
     {
         _logger.LogInformation("Client {ConnectionId} unsubscribing from project {ProjectId}",

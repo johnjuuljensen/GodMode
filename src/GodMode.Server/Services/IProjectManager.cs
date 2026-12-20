@@ -86,6 +86,9 @@ public interface IProjectManager
     /// <summary>The project's last <paramref name="turns"/> replies, oldest first: see <see cref="OutputLog.LastRepliesAsync"/>.</summary>
     Task<IReadOnlyList<AssistantReply>> LastRepliesAsync(string projectId, int turns);
 
+    /// <summary>The project's output before <paramref name="beforeOffset"/>, in <paramref name="generation"/>: see <see cref="GodMode.Shared.Hubs.IProjectHub.GetEarlierOutput"/>.</summary>
+    Task<EarlierOutput> EarlierOutputAsync(string projectId, string generation, long beforeOffset);
+
     /// <summary>
     /// Every project that needs the user, oldest first (hub GetAttention), but a child's Finished and Review, which are
     /// its parent's business (<see cref="Attention.IsTheUsers"/>).

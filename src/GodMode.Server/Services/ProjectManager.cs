@@ -1663,6 +1663,15 @@ public partial class ProjectManager : IProjectManager, IAsyncDisposable, IDispos
             ? await OutputLog.LastRepliesAsync(project.StatePath, turns)
             : throw new KeyNotFoundException($"Project {projectId} not found");
 
+    public async Task<EarlierOutput> EarlierOutputAsync(string projectId, string generation, long beforeOffset)
+    {
+        if (!_projects.TryGetValue(projectId, out var project)) throw new KeyNotFoundException($"Project {projectId} not found");
+        // Another generation's offsets are not this file's: nothing of it is read
+        if (await OutputLog.GenerationAsync(project.StatePath) is var now && now != generation) return new EarlierOutput(now, beforeOffset, true, []);
+        var (from, partStart, lines) = await OutputLog.EarlierAsync(project.StatePath, beforeOffset);
+        return new EarlierOutput(now, from, partStart, [.. lines]);
+    }
+
     public AttentionItem[] GetAttention() => GetAllAttention().Where(Attention.IsTheUsers).ToArray();
 
     /// <summary>Each item with its session's recorded parent, read only for the sessions that have one.</summary>

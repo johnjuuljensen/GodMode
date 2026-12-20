@@ -241,6 +241,57 @@ public class OutputResumeTests
         Assert.False(Directory.Exists(harness.ProjectPath(projectId)), "subscribing made a folder the project does not have");
     }
 
+    // ── From the last compaction, and "Show earlier" (#621) ──
+
+    private const string Boundary = """{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":1000}}""";
+
+    [Fact]
+    public async Task Subscribe_FromLastCompaction_ReplaysTheLastPart_ThenLive_AndEarlierReadsEachPartBefore()
+    {
+        var script = new FakeScript().EmitInit().AwaitStdin().Emit(Assistant(Text("a", 0))).EmitResult()
+            .Emit(Boundary).Emit(Assistant(Text("b", 0))).EmitResult()
+            .Emit(Boundary).Emit(Assistant(Text("c", 0))).EmitResult().AwaitStdin()
+            .Emit(Boundary).Emit(Assistant(Text("d", 0))).EmitResult().AwaitStdin();
+        await using var harness = new LifecycleHarness(script);
+        var created = await harness.CreateProjectAsync();
+        await harness.WaitForStateAsync(created.Id, ProjectState.Idle);
+        await LifecycleHarness.WaitUntilAsync(() => Task.FromResult(FileLines(harness, created.Id).Count(l => l.Contains("\"type\":\"result\"")) == 3), null,
+            () => $"output.jsonl does not have its first 3 turns.\n{harness.Describe(created.Id)}");
+        var written = FileLines(harness, created.Id);
+        var last = Array.LastIndexOf(written, Boundary);
+        var before = Array.LastIndexOf(written, Boundary, last - 1);
+
+        var connection = harness.Connect("c1");
+        await connection.SubscribeAsync(created.Id, IProjectHub.FromLastCompaction);
+        var replays = Replays(connection, created.Id);
+        var start = replays[0].Offset!.Value;
+        var generation = Generation(connection, created.Id);
+        Assert.Equal(written[last..], Lines(connection, created.Id));
+
+        // A compaction while it is followed comes live, as any line
+        await harness.Projects.SendInputAsync(created.Id, "more");
+        await WaitForLineAsync(harness, connection, created.Id, Text("d", 0));
+        var live = Lines(connection, created.Id)[(written.Length - last)..];
+        Assert.True(Array.IndexOf(live, Boundary) is >= 0 and var at && at < Array.IndexOf(live, Assistant(Text("d", 0))), string.Join("\n", live));
+
+        // Each "Show earlier" reads the part before, from its compaction, to the start
+        var earlier = new List<string[]>();
+        while (start > 0)
+        {
+            var read = await connection.GetEarlierOutputAsync(created.Id, generation, start);
+            Assert.Equal(generation, read.Generation);
+            Assert.True(read.PartStart);
+            earlier.Add(read.Lines.Select(l => l.RawJson).ToArray());
+            Assert.Equal(start, read.Lines[^1].Offset);
+            start = read.FromOffset;
+        }
+        Assert.Equal([written[before..last], written[..before]], earlier);
+
+        // In another generation, nothing is read: the output it names started over
+        var elsewhere = await connection.GetEarlierOutputAsync(created.Id, "another", replays[0].Offset!.Value);
+        Assert.Equal((generation, true, 0), (elsewhere.Generation, elsewhere.PartStart, elsewhere.Lines.Length));
+    }
+
     // ── What a client sees ──
 
     /// <summary>The replay pushes (batches and completes) the connection received for the project, in order.</summary>

@@ -40,6 +40,10 @@ internal sealed class HarnessConnection
 
     public Task UnsubscribeAsync(string projectId) => Hub().UnsubscribeProject(projectId);
 
+    /// <summary>Reads the output before an offset as the app's "Show earlier" does (#621).</summary>
+    public Task<EarlierOutput> GetEarlierOutputAsync(string projectId, string generation, long beforeOffset) =>
+        Hub().GetEarlierOutput(projectId, generation, beforeOffset);
+
     /// <summary>Creates as the app's Create project does, through the hub, which announces a project it made (ProjectCreated).</summary>
     public Task<CreateProjectResult> CreateProjectAsync(string profileName, string rootName, string? actionName, Dictionary<string, JsonElement> inputs) =>
         Hub().CreateProject(profileName, rootName, actionName, inputs);
