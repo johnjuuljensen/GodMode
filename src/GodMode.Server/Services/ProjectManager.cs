@@ -1207,7 +1207,8 @@ public partial class ProjectManager : IProjectManager, IAsyncDisposable, IDispos
                     _logger.LogInformation("Project {ProjectId}: its account is rate-limited until {Until:u}; its prompt is held for the reset", projectId, until);
                     project.Status = project.Status with
                     {
-                        State = ProjectState.Idle, RateLimited = new RateLimitHold(until, window, DateTime.UtcNow, Held: prompt),
+                        State = ProjectState.Idle, RateLimited = new RateLimitHold(until, window, DateTime.UtcNow, Held: prompt, Login: project.Login?.Id,
+                            Account: _lifecycle.AccountLimits.NameOf(project.ConfigDir ?? "")),
                     };
                     await _statusUpdater.SaveStatusAsync(project);
                     prompt = null;
@@ -1486,7 +1487,9 @@ public partial class ProjectManager : IProjectManager, IAsyncDisposable, IDispos
         if (!_projects.TryGetValue(projectId, out var project))
             throw new KeyNotFoundException($"Project {projectId} not found");
         RefuseFailedCreate(project);
-        if (!overCeiling) RefuseResumeOverCeiling(project);
+        // A session the user stopped is resumed by their reply while its account is rate-limited, whose reading is over any
+        // ceiling (#623): only the user's reply
+        if (!overCeiling && !(answersPending && StoppedByUserWhileLimited(project))) RefuseResumeOverCeiling(project);
         if (!answersPending) RefuseWhilePending(project);
         if (spoken) RefusePermissionPending(project);
         SlashCommands.Check(text, project.Status);
@@ -2002,6 +2005,8 @@ public partial class ProjectManager : IProjectManager, IAsyncDisposable, IDispos
 
         // Before a launch or after it, never in the middle of one
         await WithTrackedLockAsync(project, () => _lifecycle.StopAsync(project));
+        // Their resume or next send goes through, whatever its account's limit (issue #623)
+        project.StoppedByUser = true;
         // The user stopped it: nothing is sent at its rate limit's reset (issue #596)
         if (project.Status.RateLimited != null)
         {
@@ -2224,7 +2229,13 @@ public partial class ProjectManager : IProjectManager, IAsyncDisposable, IDispos
             throw new KeyNotFoundException($"Project {projectId} not found");
         }
         RefuseFailedCreate(project);
-        RefuseResumeOverCeiling(project);
+        // A session the user stopped is resumed while its account is rate-limited (#623): one held since is sent on
+        if (!StoppedByUserWhileLimited(project)) RefuseResumeOverCeiling(project);
+        if (TakeStoppedByUser(project) && project.Status.RateLimited != null)
+        {
+            await SendHeldOnAsync(project, anyway: true);
+            return;
+        }
 
         Task? sessionStart = null;
         await WithTrackedLockAsync(project, async () =>
@@ -3486,6 +3497,7 @@ public partial class ProjectManager : IProjectManager, IAsyncDisposable, IDispos
             if (SessionAddress.OfId(parentId) is { } parentAddress) env[SessionAddress.ParentVariable] = parentAddress;
         }
         project.ConfigDir = ConfigDirOf(env);
+        project.Login = _lifecycle.AccountLimits.Logins.Of(project.ConfigDir);
         project.QuietTurns = action.QuietTurns;
         return new ClaudeLaunchSpec(env, [.. args, "-n", address]);
     }

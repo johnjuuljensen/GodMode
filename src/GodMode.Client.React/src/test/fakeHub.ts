@@ -215,6 +215,14 @@ export class FakeHub {
     const summary = this.projects.find(p => p.Id === projectId);
     if (summary) this.callbacks.onStatusChanged?.(projectId, { ...status(projectId, summary.State), Name: summary.Name, Hidden: hidden });
   }
+  /** Every SendAnyway ("Send anyway", #623), in order. The server pushes the project's status, its hold cleared. */
+  sentAnyway: string[] = [];
+  async sendAnyway(projectId: string) {
+    this.invoke();
+    this.sentAnyway.push(projectId);
+    const summary = this.projects.find(p => p.Id === projectId);
+    this.callbacks.onStatusChanged?.(projectId, { ...status(projectId, 'Running'), Name: summary?.Name ?? projectId, RateLimited: null });
+  }
   /** Every StopProject, in order. The server pushes the project's status, Stopped, as ProjectManager does. */
   stops: string[] = [];
   async stopProject(projectId: string) {

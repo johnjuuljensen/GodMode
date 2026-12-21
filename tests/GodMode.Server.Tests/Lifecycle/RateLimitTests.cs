@@ -144,8 +144,9 @@ public class RateLimitTests
     [Fact]
     public async Task WhatTheUserSendsToALimitedAccount_IsHeldForTheReset()
     {
-        // The first session's rejection limits the account; the second, idle with no prompt, is sent a message meanwhile
-        await using var harness = new LifecycleHarness(StoppedThenCarriesOn(In(TimeSpan.FromSeconds(3))), settings: NoMargin);
+        // The first session's rejection limits the account; the second, idle with no prompt, is sent a message meanwhile.
+        // Far enough off for the second's create and the send to come first on a loaded machine
+        await using var harness = new LifecycleHarness(StoppedThenCarriesOn(In(TimeSpan.FromSeconds(8))), settings: NoMargin);
         var limitedOne = await harness.CreateProjectAsync("first");
         await WaitForLimitedAsync(harness, limitedOne.Id);
         harness.UseScript(new FakeScript().EmitInit().AwaitStdin().EmitUser("Fix it", echo: true).EmitAssistant("Fixed.")
@@ -161,5 +162,58 @@ public class RateLimitTests
         var sent = await harness.WaitForStdinAsync(idle.Id);
         Assert.Contains("Fix it", sent.Stdin[0]);
         await WaitForResultAsync(harness, idle.Id, "fixed");
+    }
+
+    /// <summary>A resumed session's first input is answered "carried on".</summary>
+    private static FakeScript CarriesOn() =>
+        new FakeScript().EmitInit().AwaitStdin().EmitUser("go on", echo: true).EmitAssistant("Carrying on.").Sleep(50)
+            .EmitResult("carried on").AwaitStdin();
+
+    [Fact]
+    public async Task AfterTheUserStopsAHeldSession_TheirReplyGoesThrough_ThoughTheAccountIsLimited()
+    {
+        // Issue #623: stop and resume clears the hold. The account stays limited: another session's send is still held
+        await using var harness = new LifecycleHarness(StoppedThenCarriesOn(In(Later)));
+        var created = await harness.CreateProjectAsync();
+        await WaitForLimitedAsync(harness, created.Id);
+        await harness.Projects.StopProjectAsync(created.Id);
+
+        harness.UseScript(CarriesOn());
+        await harness.Projects.ReplyAndResumeAsync(created.Id, "go on");
+        var resumed = await harness.WaitForStdinAsync(created.Id, index: 1);
+        Assert.Contains("go on", resumed.Stdin[0]);
+        await WaitForResultAsync(harness, created.Id, "carried on");
+        Assert.Null((await harness.Projects.GetStatusAsync(created.Id)).RateLimited);
+
+        // claude took it: the next send goes through too
+        await harness.Projects.SendInputAsync(created.Id, "and more");
+        Assert.Null((await harness.Projects.GetStatusAsync(created.Id)).RateLimited);
+        Assert.Equal(2, (await harness.WaitForStdinAsync(created.Id, count: 2, index: 1)).Stdin.Count);
+    }
+
+    [Fact]
+    public async Task AfterTheUserStopsAHeldSession_TheirResumeAndSendGoThrough_AndARefusalHoldsItAgain()
+    {
+        // Above its root's ceiling too: the rejection's reading is 100%
+        await using var harness = new LifecycleHarness(StoppedThenCarriesOn(In(Later)),
+            rootConfig: new Dictionary<string, object> { ["usageCeiling"] = new { session = 0.9 } });
+        var created = await harness.CreateProjectAsync();
+        var limited = await WaitForLimitedAsync(harness, created.Id);
+        await harness.Projects.StopProjectAsync(created.Id);
+
+        // Resumed, then sent something: claude refuses it, and the session is held again
+        harness.UseScript(new FakeScript().EmitInit().AwaitStdin().EmitUser("go on", echo: true).EmitRateLimitStop(In(Later)).AwaitStdin());
+        await harness.Projects.ResumeProjectAsync(created.Id);
+        await harness.WaitForLaunchAsync(created.Id, _ => true, index: 1);
+        await harness.Projects.SendInputAsync(created.Id, "go on");
+        Assert.Contains("go on", (await harness.WaitForStdinAsync(created.Id, index: 1)).Stdin[0]);
+        var again = await harness.WaitForStatusPushAsync(created.Id,
+            status => status is { State: ProjectState.Idle, RateLimited.Stopped: true } && status.RateLimited.Since > limited.RateLimited!.Since);
+        Assert.NotNull(again.RateLimited);
+
+        // Held again, as before the stop: what the user sends now waits for the reset
+        await harness.Projects.SendInputAsync(created.Id, "later");
+        Assert.Equal("later", (await harness.Projects.GetStatusAsync(created.Id)).RateLimited?.Held);
+        Assert.Single(harness.Launches(created.Id)[1].Stdin);
     }
 }

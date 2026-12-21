@@ -16,6 +16,7 @@ import './ProjectView.css';
 import { ImportancePicker } from '../Importance/Importance';
 import { BackgroundBadge } from '../BackgroundTasks/BackgroundTasks';
 import { ProgressMark } from '../Progress/Progress';
+import { RateLimitHeld } from '../RateLimit/RateLimit';
 import { backgroundTitle, inBackground } from '../BackgroundTasks/backgroundState';
 
 const SIMPLE_VIEW_KEY = 'godmode-simple-view';
@@ -215,6 +216,7 @@ export function ProjectView({ serverId, projectId }: Props) {
           {/* Background work while a turn runs or waits on the user; idle, the status button says it */}
           {!background && <BackgroundBadge tasks={project?.BackgroundTasks} />}
           <ProgressMark progress={project?.Progress} bar />
+          {hub && !deleting && <RateLimitHeld hold={project?.RateLimited} onSendAnyway={() => hub.sendAnyway(projectId)} />}
           {(project?.ProfileName || project?.RootName) && (
             <span className="project-header-root" title={project?.RootName ?? undefined}>
               {project?.ProfileName && project.ProfileName !== 'Default' ? project.ProfileName : ''}

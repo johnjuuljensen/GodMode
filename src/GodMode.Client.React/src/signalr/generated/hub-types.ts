@@ -921,6 +921,13 @@ export interface RateLimitHold {
    * null when none.
    */
   Held?: string | null;
+  /**
+   * Who was logged in to the account when it was held (issue #623): its `oauthAccount.accountUuid`, null when
+   * nobody was. Once another login replaces it, the session is sent on at once, as at the reset.
+   */
+  Login?: string | null;
+  /** What the account is shown as (#623): the email logged in to it, else its config dir's folder name. */
+  Account?: string | null;
 }
 
 /** Represents information about a host provider (e.g., Docker container, Codespace). */
@@ -1044,6 +1051,12 @@ export interface IProjectHub {
   StopProject(projectId: string): Promise<void>;
   /** Resumes a stopped project using its existing session. */
   ResumeProject(projectId: string): Promise<void>;
+  /**
+   * "Send anyway" (issue #623): sends a session its account's rate limit holds on now, with what was held for
+   * it, without waiting for the reset; for a change the server cannot see, such as an API key. If claude is
+   * refused again, the session is held again. Refused for a session no limit holds.
+   */
+  SendAnyway(projectId: string): Promise<void>;
   /**
    * Answers the project's ProjectStatus.PendingPermission: the tool call runs, or claude is told it was
    * denied. Fails when the project has no pending request with that id (it was answered already, or claude

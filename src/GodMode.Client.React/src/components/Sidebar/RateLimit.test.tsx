@@ -11,6 +11,7 @@ import { render, type Rendered } from '../../test/render';
 import { useAppStore } from '../../store';
 import { Sidebar } from './Sidebar';
 import { resetTime } from '../RateLimit/resetTime';
+import { RateLimitHeld } from '../RateLimit/RateLimit';
 
 vi.mock('../../signalr/hub', () => ({ GodModeHub: class {} }));
 vi.mock('../../services/hostApi', () => ({
@@ -50,6 +51,25 @@ describe('a session its account rate limit holds', () => {
 
     await push({ ...limited, RateLimited: null });
     expect(mark()).toBeNull();
+  });
+
+  it('names the account the limit is of, and Send anyway sends the session on (#623)', async () => {
+    const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const anyway = vi.fn(async () => {});
+    view = await render(<RateLimitHeld hold={{ Until: until, Window: 'five_hour', Since: new Date().toISOString(), Stopped: true, Account: 'before@example.com' }}
+      onSendAnyway={anyway} />);
+    expect(view.container.querySelector('.rate-limit-mark')?.getAttribute('title')).toContain('(before@example.com)');
+    const button = view.container.querySelector<HTMLButtonElement>('.rate-limit-send-anyway')!;
+    await act(async () => button.click());
+    expect(anyway).toHaveBeenCalledOnce();
+  });
+
+  it('says why Send anyway was refused', async () => {
+    const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    view = await render(<RateLimitHeld hold={{ Until: until, Window: 'five_hour', Since: new Date().toISOString() }}
+      onSendAnyway={async () => { throw new Error('Project p1 is not held by a rate limit'); }} />);
+    await act(async () => view!.container.querySelector<HTMLButtonElement>('.rate-limit-send-anyway')!.click());
+    expect(view.container.querySelector('.rate-limit-error')?.textContent).toContain('not held by a rate limit');
   });
 
   it('says the day too for a reset on another day', () => {

@@ -221,9 +221,16 @@ public record TurnResult(DateTime At, string? Result, string? Spoken = null, Tur
 /// <paramref name="Held"/>. Left out of the JSON when false.
 /// </param>
 /// <param name="Held">The user's input, or its create's prompt, held for the reset, sent then in place of the continuation; null when none.</param>
+/// <param name="Login">
+/// Who was logged in to the account when it was held (issue #623): its <c>oauthAccount.accountUuid</c>, null when nobody
+/// was. Once another login replaces it, the session is sent on at once, as at the reset.
+/// </param>
+/// <param name="Account">What the account is shown as (#623): the email logged in to it, else its config dir's folder name.</param>
 public record RateLimitHold(DateTime Until, string? Window, DateTime Since,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Stopped = false,
-    string? Held = null);
+    string? Held = null,
+    string? Login = null,
+    string? Account = null);
 
 /// <summary>What a session tells of its account's rate limit: <see cref="ProjectStatus.AccountNotice"/>.</summary>
 /// <param name="At">When: the limit was hit, or reset.</param>

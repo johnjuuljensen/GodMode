@@ -135,7 +135,7 @@ public class StatusUpdater : IStatusUpdater
                     State = ProjectState.Idle,
                     CurrentQuestion = null,
                     RateLimited = new RateLimitHold(until, rejection.Window, status.RateLimited?.Since ?? DateTime.UtcNow, Stopped: true,
-                        Held: status.RateLimited?.Held),
+                        Held: status.RateLimited?.Held, Login: rejection.Login, Account: rejection.AccountName),
                 }, outputEvent);
                 process.LastAssistantText = null;
                 process.ForgetSpoken();
