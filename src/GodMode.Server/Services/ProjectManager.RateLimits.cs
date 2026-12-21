@@ -4,13 +4,20 @@ using GodMode.Shared.Models;
 namespace GodMode.Server.Services;
 
 // Sessions an account's rate limit holds (#596): what is sent to them waits for the reset, and at the reset the server
-// sends them on, from the schedule each keeps in its status.json (ProjectStatus.RateLimited)
+// sends them on, from the schedule each keeps in its status.json (ProjectStatus.RateLimited). A hold is of the login it was
+// taken on (#623): once another is logged in to the account, its sessions are sent on at once, and the user may send one
+// on without waiting ("Try now")
 public partial class ProjectManager
 {
     /// <summary>How long after a limit's reset the server sends its sessions on, in seconds: claude's reset is not to the second.</summary>
     public const string ResumeMarginSetting = "RateLimits:ResumeMarginSeconds";
 
     private TimeSpan ResumeMargin => TimeSpan.FromSeconds(_configuration.GetValue(ResumeMarginSetting, 30.0));
+
+    /// <summary>How often, in seconds, a held session's wait looks at who is logged in to its account (#623).</summary>
+    public const string LoginCheckSetting = "RateLimits:LoginCheckSeconds";
+
+    private TimeSpan LoginCheck => TimeSpan.FromSeconds(Math.Max(0.1, _configuration.GetValue(LoginCheckSetting, 10.0)));
 
     /// <summary>A session's resume at its limit's reset, as scheduled: for which hold, and what cancels it.</summary>
     private sealed record LimitResume(ProjectInfo Project, DateTime Until, CancellationTokenSource Cancel);
@@ -48,7 +55,9 @@ public partial class ProjectManager
         var id = resume.Project.Status.Id;
         try
         {
-            if (resume.Until + ResumeMargin - DateTime.UtcNow is { Ticks: > 0 } wait) await Task.Delay(wait, resume.Cancel.Token);
+            // Until the reset, or until another login replaces the one it was held on
+            while (!LoggedOut(resume.Project) && resume.Until + ResumeMargin - DateTime.UtcNow is { Ticks: > 0 } wait)
+                await Task.Delay(wait < LoginCheck ? wait : LoginCheck, resume.Cancel.Token);
         }
         catch (OperationCanceledException)
         {
@@ -67,23 +76,27 @@ public partial class ProjectManager
     }
 
     /// <summary>
-    /// The limit that held the session has reset: its hold is cleared, and it is sent what the user sent it meanwhile, or
-    /// its create's prompt, else, when the limit stopped its turn, the continuation (<see cref="RateLimitTexts.Continuation"/>),
-    /// with what was held for it in its inbox. A session whose claude has exited is resumed with it. One whose account
-    /// is limited again, until later, waits for that. The account's reset is told once, by the session that told its hit.
+    /// The limit that held the session has reset, or another login has replaced the one it was held on (#623): its hold
+    /// is cleared, and it is sent what the user sent it meanwhile, or its create's prompt, else, when the limit stopped its
+    /// turn, the continuation (<see cref="RateLimitTexts.Continuation"/>), with what was held for it in its inbox. A session
+    /// whose claude has exited is resumed with it; one whose claude runs on a login no longer logged in is restarted on
+    /// the one that is. One whose account is limited again, until later, waits for that. The account's reset is told once,
+    /// by the session that told its hit. With <paramref name="tryNow"/> (#623's "Try now") it is sent on before the reset:
+    /// the account's limit is taken off, and claude's refusal holds it again.
     /// </summary>
-    private async Task ResumeAfterLimitAsync(ProjectInfo project, DateTime until)
+    private async Task ResumeAfterLimitAsync(ProjectInfo project, DateTime until, bool tryNow = false)
     {
         var id = project.Status.Id;
         if (!IsTracked(project) || project.Status.RateLimited is not { } hold || hold.Until != until) return;
         var account = AccountOf(project);
         var now = DateTime.UtcNow;
-        if (_lifecycle.AccountLimits.LimitOf(account, now) is { } later && later.Until > until)
+        if (tryNow) _lifecycle.AccountLimits.Lift(account);
+        else if (_lifecycle.AccountLimits.LimitOf(account, now) is { } later && later.Until > until)
         {
             _logger.LogInformation("Project {ProjectId}: its account is limited again, until {Until:u}; it waits for that", id, later.Until);
             await _lifecycle.UpdateStatusAsync(project, status => status with
             {
-                RateLimited = status.RateLimited is { } kept ? kept with { Until = later.Until, Window = later.Window } : null,
+                RateLimited = status.RateLimited is { } kept ? kept with { Until = later.Until, Window = later.Window, Login = later.Login, Account = later.Account } : null,
             });
             await NotifyStatusChanged(project);
             return;
@@ -101,8 +114,18 @@ public partial class ProjectManager
         hold = taken;
         await TellResetAsync(account, now);
         var input = hold.Held ?? (hold.Stopped ? RateLimitTexts.Continuation : null);
-        _logger.LogInformation("Project {ProjectId}: its account's rate limit has reset; {What}", id,
+        _logger.LogInformation("Project {ProjectId}: {Why}; {What}", id,
+            tryNow ? "the user sends it on before its account's rate limit resets"
+            : hold.Until > now ? "another login has replaced the one its account's rate limit held"
+            : "its account's rate limit has reset",
             hold.Held != null ? "what was held for it is sent" : hold.Stopped ? "it is told to carry on" : "what is held for it goes when it can take it");
+
+        // A claude launched on a login no longer logged in would ask on that login's account: it is resumed on the one that is
+        if (_lifecycle.IsRunning(project) && project.Login?.Id != _lifecycle.AccountLimits.LoginOf(account))
+        {
+            _logger.LogInformation("Project {ProjectId}: its claude runs on a login no longer logged in; it is restarted on the one that is", id);
+            await WithTrackedLockAsync(project, () => _lifecycle.StopAsync(project));
+        }
 
         if (hold.Held != null)
         {
@@ -123,16 +146,65 @@ public partial class ProjectManager
         if (reply.SessionStart is { } sessionStart) await sessionStart;
     }
 
-    /// <summary>The account's reset, told once by the session that told its hit (<see cref="ProjectStatus.AccountNotice"/>).</summary>
+    /// <summary>
+    /// The account's reset, or the end of the login its limit was taken on (#623), told once by the session that told its
+    /// hit (<see cref="ProjectStatus.AccountNotice"/>).
+    /// </summary>
     private async Task TellResetAsync(string account, DateTime now)
     {
         if (_lifecycle.AccountLimits.TakeReset(account, now) is not { } limit
             || !_projects.TryGetValue(limit.AnnouncerId, out var announcer)) return;
+        var loggedIn = _lifecycle.AccountLimits.Logins.Of(account);
         await _lifecycle.UpdateStatusAsync(announcer, status => status with
         {
-            AccountNotice = new AccountNotice(now, RateLimitTexts.Reset(status.ProfileName, limit.Window)),
+            AccountNotice = new AccountNotice(now, limit.Until > now
+                ? RateLimitTexts.LoggedOut(status.ProfileName, limit.Account ?? AccountLimits.DirNameOf(account), limit.Window, loggedIn?.Email)
+                : RateLimitTexts.Reset(RateLimitTexts.Named(status.ProfileName, limit.Account), limit.Window)),
         });
         await NotifyStatusChanged(announcer);
+    }
+
+    /// <summary>
+    /// Whether another login has replaced the one the session's hold was taken on (#623): it is then sent on at once. A
+    /// session whose account cannot be told is not.
+    /// </summary>
+    private bool LoggedOut(ProjectInfo project)
+    {
+        if (!IsTracked(project) || project.Status.RateLimited is not { } hold) return false;
+        try { return hold.Login != _lifecycle.AccountLimits.LoginOf(AccountOf(project)); }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Project {ProjectId}: could not tell who is logged in to its account", project.Status.Id);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Sends a held session on now (#623): its scheduled resume is taken out, and it is resumed as at its reset. With
+    /// <paramref name="tryNow"/>, before the reset, at the user's word.
+    /// </summary>
+    private async Task SendOnNowAsync(ProjectInfo project, bool tryNow)
+    {
+        if (project.Status.RateLimited is not { } hold) return;
+        lock (_limitResumesLock)
+        {
+            if (_limitResumes.Remove(project.Status.Id, out var scheduled)) scheduled.Cancel.Cancel();
+        }
+        await ResumeAfterLimitAsync(project, hold.Until, tryNow);
+    }
+
+    /// <summary>
+    /// "Try now" (#623): sends the held session on without waiting for its account's reset, for a change the server cannot
+    /// see (an API key, say). The account's limit is taken off; if claude is refused again, the session is held again.
+    /// </summary>
+    public async Task SendOnNowAsync(string projectId)
+    {
+        if (!_projects.TryGetValue(projectId, out var project))
+            throw new KeyNotFoundException($"Project {projectId} not found");
+        RefuseFailedCreate(project);
+        if (project.Status.RateLimited == null)
+            throw new InvalidOperationException($"Project {projectId} is not held by a rate limit");
+        await SendOnNowAsync(project, tryNow: true);
     }
 
     /// <summary>The limit that holds what is sent to the session now: its own hold, else its account's; null when none does.</summary>
@@ -150,13 +222,21 @@ public partial class ProjectManager
     {
         if (LimitHolding(project) is not { Until: var until, Window: var window }) return false;
         var now = DateTime.UtcNow;
+        var account = AccountOf(project);
+        var login = _lifecycle.AccountLimits.Logins.Of(account);
         await _lifecycle.UpdateStatusAsync(project, status => status with
         {
             RateLimited = status.RateLimited is { } hold
                 ? hold with { Held = WithHeld(hold.Held, userText) }
-                : new RateLimitHold(until, window, now, Held: userText),
+                : new RateLimitHold(until, window, now, Held: userText, Login: login?.Id, Account: _lifecycle.AccountLimits.NameOf(account)),
             UpdatedAt = now,
         });
+        // Held on a login no longer logged in (#623): sent on now, with what was just added to it
+        if (LoggedOut(project))
+        {
+            await SendOnNowAsync(project, tryNow: false);
+            return true;
+        }
         _logger.LogInformation("Project {ProjectId}: its account is rate-limited until {Until:u}; {What} is held for the reset",
             project.Status.Id, until, userText != null ? "the user's input" : "what was sent to it");
         await NotifyStatusChanged(project);
@@ -190,7 +270,9 @@ public partial class ProjectManager
         foreach (var project in _projects.Values.OrderByDescending(p => p.Status.AccountNotice != null))
         {
             if (project.Status.RateLimited is not { } hold) continue;
-            _lifecycle.AccountLimits.Seed(AccountOf(project), hold.Until, hold.Window, project.Status.Id);
+            // A hold of a login no longer logged in seeds nothing (#623): its resume sends it on at once
+            if (!_lifecycle.AccountLimits.Seed(AccountOf(project), hold.Until, hold.Window, project.Status.Id, hold.Login, hold.Account))
+                _logger.LogInformation("Project {ProjectId}: the login its rate limit held is no longer logged in; it is sent on", project.Status.Id);
             ScheduleLimitResume(project);
         }
     }

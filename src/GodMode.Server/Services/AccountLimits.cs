@@ -25,6 +25,15 @@ public sealed record RateLimitInfo(string Status, DateTime? ResetsAt, string? Wi
 
     public bool IsRejected => Status == Rejected;
 
+    /// <summary>
+    /// Who was logged in to the account when the session reported it (issue #623, <see cref="AccountLogin.Id"/>): set as the
+    /// server takes it in, not read from the line. Null when nobody was.
+    /// </summary>
+    public string? Login { get; init; }
+
+    /// <summary>What the account was shown as then (<see cref="AccountLimits.NameOf"/>): set with <see cref="Login"/>.</summary>
+    public string? AccountName { get; init; }
+
     /// <summary>The line's info when it is a <c>rate_limit_event</c> with a status; null for any other line.</summary>
     public static RateLimitInfo? Parse(string jsonLine)
     {
@@ -61,27 +70,40 @@ public sealed record RateLimitInfo(string Status, DateTime? ResetsAt, string? Wi
             : null;
 }
 
+
 /// <summary>
 /// The rate limits of the accounts the server's sessions run under (issue #596), fed by every <c>rate_limit_event</c> any
 /// of them writes. An account is a Claude config dir (the session's effective <c>CLAUDE_CONFIG_DIR</c>, full path, see
-/// <see cref="Models.ProjectInfo.ConfigDir"/>): every session under it shares its limits. A rejection marks it limited
-/// until the reset it names, and the first one of a limit names the session that tells the user of it. In memory: what a
-/// restart must keep is in the sessions' status.json (<see cref="Shared.Models.ProjectStatus.RateLimited"/>), which seeds it
-/// again (<see cref="Seed"/>).
+/// <see cref="Models.ProjectInfo.ConfigDir"/>) plus who is logged in to it (issue #623, <see cref="AccountLogins"/>): every
+/// session under the dir shares its limits, and a limit or usage reading taken on one login holds nothing once another is
+/// logged in. A rejection marks it limited until the reset it names, and the first one of a limit names the session that
+/// tells the user of it. In memory: what a restart must keep is in the sessions' status.json
+/// (<see cref="Shared.Models.ProjectStatus.RateLimited"/>), which seeds it again (<see cref="Seed"/>).
 /// </summary>
-public sealed class AccountLimits
+public sealed class AccountLimits(AccountLogins logins)
 {
-    /// <summary>An account's limit: until when, which window, and the session that tells of it.</summary>
-    public sealed record Limit(DateTime Until, string? Window, string AnnouncerId);
+    public AccountLimits() : this(new AccountLogins()) { }
+
+    /// <summary>Who is logged in to each config dir.</summary>
+    public AccountLogins Logins { get; } = logins;
 
     /// <summary>
-    /// What is known of one account: the limit it is under, or was last, whether its reset has been told, and the last
+    /// An account's limit: until when, which window, the session that tells of it, the login it was taken on, and what the
+    /// account was shown as then (<see cref="NameOf"/>).
+    /// </summary>
+    public sealed record Limit(DateTime Until, string? Window, string AnnouncerId, string? Login, string? Account = null);
+
+    /// <summary>
+    /// What is known of one config dir: the limit it is under, or was last, whether its end has been told, and the last
     /// info any session reported.
     /// </summary>
     private sealed record Account(Limit? Limit, RateLimitInfo? Last, bool ResetTold = false, Usage? Usage = null);
 
-    /// <summary>An account's usage windows as last reported (issue #600), each kept until a report names it again, and when.</summary>
-    private sealed record Usage(UsageWindow? Session, UsageWindow? Weekly, DateTime ObservedAt);
+    /// <summary>
+    /// An account's usage windows as last reported (issue #600), each kept until a report names it again, when, and on
+    /// which login (#623).
+    /// </summary>
+    private sealed record Usage(UsageWindow? Session, UsageWindow? Weekly, DateTime ObservedAt, string? Login);
 
     /// <summary>The <c>unifiedWindows</c> names of the windows the usage readings keep: the session's and the week's, as claude names them.</summary>
     public const string SessionWindow = "five_hour", WeeklyWindow = "seven_day";
@@ -89,10 +111,14 @@ public sealed class AccountLimits
     private readonly ConcurrentDictionary<string, Account> _accounts =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
+    /// <summary>Who is logged in to <paramref name="account"/> now (<see cref="AccountLogin.Id"/>); null when nobody is.</summary>
+    public string? LoginOf(string account) => Logins.Of(account)?.Id;
+
     /// <summary>
-    /// Takes in what a session under <paramref name="account"/> reported. A rejection with a reset marks the account limited
-    /// until then, or later when a later one comes; returns the new limit when this rejection started it (the account was
-    /// not limited at <paramref name="now"/>), so its session tells of it. Null otherwise.
+    /// Takes in what a session under <paramref name="account"/> reported, on the login <paramref name="info"/> names. A
+    /// rejection with a reset marks the account limited until then, or later when a later one comes; returns the new limit
+    /// when this rejection started it (the account was not limited on that login at <paramref name="now"/>), so its
+    /// session tells of it. Null otherwise.
     /// </summary>
     public Limit? Observe(string account, RateLimitInfo info, string projectId, DateTime now)
     {
@@ -109,28 +135,40 @@ public sealed class AccountLimits
         {
             started = null;
             if (!info.IsRejected || info.ResetsAt is not { } until) return limit;
-            if (limit != null && limit.Until > now)
+            if (limit != null && limit.Until > now && limit.Login == info.Login)
                 return until > limit.Until ? limit with { Until = until, Window = info.Window } : limit;
-            return started = new Limit(until, info.Window, projectId);
+            return started = new Limit(until, info.Window, projectId, info.Login, info.AccountName);
         }
     }
 
-    /// <summary>The limit <paramref name="account"/> is under at <paramref name="now"/>; null when none holds it.</summary>
+    /// <summary>The limit <paramref name="account"/> is under at <paramref name="now"/>, on the login it has now; null when none holds it.</summary>
     public Limit? LimitOf(string account, DateTime now) =>
-        _accounts.TryGetValue(account, out var known) && known.Limit is { } limit && limit.Until > now ? limit : null;
+        _accounts.TryGetValue(account, out var known) && known.Limit is { } limit && limit.Until > now && limit.Login == LoginOf(account)
+            ? limit : null;
 
     /// <summary>
-    /// The limit <paramref name="account"/> was under, once at <paramref name="now"/> it has reset and only the first time
-    /// this is asked of it: its reset is told once, by whichever of its sessions comes to it first. Null otherwise.
+    /// The limit <paramref name="account"/> was under, once at <paramref name="now"/> it has reset, or another login has
+    /// replaced the one it was taken on (#623), and only the first time this is asked of it: its end is told once, by
+    /// whichever of its sessions comes to it first. Null otherwise.
     /// </summary>
     public Limit? TakeReset(string account, DateTime now)
     {
         while (_accounts.TryGetValue(account, out var known))
         {
-            if (known is not { Limit: { } limit, ResetTold: false } || limit.Until > now) return null;
+            if (known is not { Limit: { } limit, ResetTold: false } || limit.Until > now && limit.Login == LoginOf(account)) return null;
             if (_accounts.TryUpdate(account, known with { ResetTold = true }, known)) return limit;
         }
         return null;
+    }
+
+    /// <summary>
+    /// Takes <paramref name="account"/>'s limit off, untold (#623's "Try now"): what is sent to its sessions goes to claude,
+    /// and a refusal limits it again.
+    /// </summary>
+    public void Lift(string account)
+    {
+        while (_accounts.TryGetValue(account, out var known) && known.Limit != null)
+            if (_accounts.TryUpdate(account, known with { Limit = null, ResetTold = false }, known)) return;
     }
 
     /// <summary>What a session under <paramref name="account"/> last reported of its limits.</summary>
@@ -138,47 +176,58 @@ public sealed class AccountLimits
 
     /// <summary>
     /// The usage of <paramref name="account"/> as last reported (issue #600), its windows as claude gave them: null when no
-    /// session under it has reported a window. Whether a window has reset since is the reader's to say, at its own time.
+    /// session under it has reported a window on the login it has now (#623). Whether a window has reset since is the
+    /// reader's to say, at its own time.
     /// </summary>
     public AccountUsage? UsageOf(string account) =>
-        _accounts.TryGetValue(account, out var known) && known.Usage is { } usage
+        _accounts.TryGetValue(account, out var known) && known.Usage is { } usage && usage.Login == LoginOf(account)
             ? new AccountUsage(KeyOf(account), NameOf(account), usage.Session, usage.Weekly, usage.ObservedAt)
             : null;
 
-    /// <summary>The usage of every account a session has reported a window of.</summary>
+    /// <summary>The usage of every account a session has reported a window of, on the login each has now.</summary>
     public AccountUsage[] Usages() =>
         _accounts.Keys.Select(account => UsageOf(account)).OfType<AccountUsage>().OrderBy(usage => usage.Name, StringComparer.OrdinalIgnoreCase).ToArray();
 
     /// <summary>
     /// Whether <paramref name="info"/> changes the usage <paramref name="account"/> reported last: a window it names that
-    /// differs from the one kept. The time of the report alone is no change.
+    /// differs from the one kept, or any window when the kept one was read on another login. The time of the report alone
+    /// is no change.
     /// </summary>
     public bool ChangesUsage(string account, RateLimitInfo info)
     {
-        var kept = _accounts.TryGetValue(account, out var known) ? known.Usage : null;
+        var kept = _accounts.TryGetValue(account, out var known) && known.Usage?.Login == info.Login ? known.Usage : null;
         return WindowOf(info, SessionWindow) is { } session && session != kept?.Session
             || WindowOf(info, WeeklyWindow) is { } weekly && weekly != kept?.Weekly;
     }
 
     /// <summary>
     /// The account's key the clients get (<see cref="AccountUsage.Account"/>): its config dir's path, hashed, so no path
-    /// of the server's leaves it, and one account is one key across restarts.
+    /// of the server's leaves it, and one account is one key across restarts and logins.
     /// </summary>
     public static string KeyOf(string account) =>
         Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(OperatingSystem.IsWindows() ? account.ToUpperInvariant() : account)))[..12];
 
-    /// <summary>What the account is shown as: its config dir's folder name.</summary>
-    public static string NameOf(string account) =>
+    /// <summary>What the account is shown as (#623): the email logged in to it, when it can be read, else its config dir's folder name.</summary>
+    public string NameOf(string account) => Logins.Of(account)?.Email is { Length: > 0 } email ? email : DirNameOf(account);
+
+    /// <summary>The config dir's folder name: <c>.claude-private</c>.</summary>
+    public static string DirNameOf(string account) =>
         Path.GetFileName(Path.TrimEndingDirectorySeparator(account)) is { Length: > 0 } name ? name : account;
 
-    /// <summary>The kept usage with the windows <paramref name="info"/> reports over it; the kept usage when it reports none.</summary>
-    private static Usage? UsageOf(Usage? kept, RateLimitInfo info, DateTime now) =>
-        (WindowOf(info, SessionWindow), WindowOf(info, WeeklyWindow)) switch
+    /// <summary>
+    /// The kept usage with the windows <paramref name="info"/> reports over it; the kept usage when it reports none. A kept
+    /// usage of another login is dropped.
+    /// </summary>
+    private static Usage? UsageOf(Usage? kept, RateLimitInfo info, DateTime now)
+    {
+        if (kept?.Login != info.Login) kept = null;
+        return (WindowOf(info, SessionWindow), WindowOf(info, WeeklyWindow)) switch
         {
             (null, null) => kept,
-            var (session, weekly) => new Usage(session ?? kept?.Session, weekly ?? kept?.Weekly, now),
+            var (session, weekly) => new Usage(session ?? kept?.Session, weekly ?? kept?.Weekly, now, info.Login),
         };
+    }
 
     private static UsageWindow? WindowOf(RateLimitInfo info, string name) =>
         info.Windows.TryGetValue(name, out var window) && window.Utilization is { } utilization
@@ -187,10 +236,17 @@ public sealed class AccountLimits
 
     /// <summary>
     /// Marks <paramref name="account"/> limited until <paramref name="until"/>, as a session's status.json says after a
-    /// restart, unless it is under a later limit already.
+    /// restart, unless it is under a later limit already. A hold taken on <paramref name="login"/> seeds nothing when
+    /// another login has replaced it (#623): false then.
     /// </summary>
-    public void Seed(string account, DateTime until, string? window, string projectId) =>
+    public bool Seed(string account, DateTime until, string? window, string projectId, string? login, string? name)
+    {
+        if (login != LoginOf(account)) return false;
         _accounts.AddOrUpdate(account,
-            _ => new Account(new Limit(until, window, projectId), null),
-            (_, known) => known.Limit is { } limit && limit.Until >= until ? known : known with { Limit = new Limit(until, window, projectId), ResetTold = false });
+            _ => new Account(new Limit(until, window, projectId, login, name), null),
+            (_, known) => known.Limit is { } limit && limit.Login == login && limit.Until >= until
+                ? known
+                : known with { Limit = new Limit(until, window, projectId, login, name), ResetTold = false });
+        return true;
+    }
 }

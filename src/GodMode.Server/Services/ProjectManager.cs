@@ -1207,7 +1207,8 @@ public partial class ProjectManager : IProjectManager, IAsyncDisposable, IDispos
                     _logger.LogInformation("Project {ProjectId}: its account is rate-limited until {Until:u}; its prompt is held for the reset", projectId, until);
                     project.Status = project.Status with
                     {
-                        State = ProjectState.Idle, RateLimited = new RateLimitHold(until, window, DateTime.UtcNow, Held: prompt),
+                        State = ProjectState.Idle, RateLimited = new RateLimitHold(until, window, DateTime.UtcNow, Held: prompt, Login: project.Login?.Id,
+                            Account: _lifecycle.AccountLimits.NameOf(project.ConfigDir ?? "")),
                     };
                     await _statusUpdater.SaveStatusAsync(project);
                     prompt = null;
@@ -3486,6 +3487,7 @@ public partial class ProjectManager : IProjectManager, IAsyncDisposable, IDispos
             if (SessionAddress.OfId(parentId) is { } parentAddress) env[SessionAddress.ParentVariable] = parentAddress;
         }
         project.ConfigDir = ConfigDirOf(env);
+        project.Login = _lifecycle.AccountLimits.Logins.Of(project.ConfigDir);
         project.QuietTurns = action.QuietTurns;
         return new ClaudeLaunchSpec(env, [.. args, "-n", address]);
     }

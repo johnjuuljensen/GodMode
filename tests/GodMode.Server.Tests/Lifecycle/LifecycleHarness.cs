@@ -141,9 +141,11 @@ internal sealed class LifecycleHarness : IAsyncDisposable
     /// carries on with those the shutdown interrupted, as Program.cs does once the server is started.
     /// </summary>
     /// <param name="resume">False to leave carrying on to the test, which calls <see cref="IProjectManager.ResumeInterruptedProjectsAsync"/>.</param>
-    public async Task RestartAsync(bool resume = true)
+    /// <param name="whileStopped">Done between the stop and the new server's start: a change no server sees happen.</param>
+    public async Task RestartAsync(bool resume = true, Action? whileStopped = null)
     {
         StopHost();
+        whileStopped?.Invoke();
         _stopped.Add(_services);
         Hub = new RecordingHubContext();
         _services = BuildServices(_configuration, _logs, Hub, _auth, _rootConfigReader);

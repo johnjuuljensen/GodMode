@@ -740,8 +740,10 @@ public sealed class ProjectLifecycle
     private bool ObserveRateLimit(ProjectInfo project, RateLimitInfo info)
     {
         var now = DateTime.UtcNow;
-        if (info.IsRejected) project.Process.Rejected(info);
         var account = project.ConfigDir ?? "";
+        // Taken on the login claude was launched on (issue #623): a limit or reading of one login holds nothing on the next
+        info = info with { Login = project.Login?.Id, AccountName = project.Login?.Email ?? AccountLimits.DirNameOf(account) };
+        if (info.IsRejected) project.Process.Rejected(info);
         var usageChanged = AccountLimits.ChangesUsage(account, info);
         var started = AccountLimits.Observe(account, info, project.Status.Id, now);
         // Every client hears the account's new reading (issue #600): its roots' and profiles' bars
@@ -753,7 +755,7 @@ public sealed class ProjectLifecycle
             project.Status.Id, info.Window ?? "usage", project.ConfigDir, started.Until);
         project.Status = project.Status with
         {
-            AccountNotice = new AccountNotice(now, RateLimitTexts.Hit(project.Status.ProfileName, started.Window, started.Until, now)),
+            AccountNotice = new AccountNotice(now, RateLimitTexts.Hit(RateLimitTexts.Named(project.Status.ProfileName, info.AccountName), started.Window, started.Until, now)),
             UpdatedAt = now,
         };
         return true;

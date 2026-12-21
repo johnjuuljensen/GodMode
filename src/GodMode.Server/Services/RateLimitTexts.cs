@@ -17,6 +17,23 @@ public static class RateLimitTexts
     public static string Reset(string? account, string? window) =>
         $"{(account is { } named ? named + "'s" : "The account's")} {WindowName(window)} has reset; its sessions carry on.";
 
+    /// <summary>
+    /// "kappe@example.com is no longer logged in to Kappe; the sessions its five-hour limit held carry on, on jens@example.com"
+    /// (issue #623).
+    /// </summary>
+    public static string LoggedOut(string? profile, string account, string? window, string? loggedIn) =>
+        $"{account} is no longer logged in{(profile is { } p ? $" to {p}" : "")}; the sessions its {WindowName(window)} held carry on"
+        + (loggedIn is { } now ? $", on {now}." : ".");
+
+    /// <summary>The account as the user knows it (#623): the profile, with the account's name, the email logged in to it: "Kappe (kappe@example.com)".</summary>
+    public static string? Named(string? profile, string? account) =>
+        (profile, account) switch
+        {
+            ({ } p, { Length: > 0 } a) => $"{p} ({a})",
+            (null, { Length: > 0 } a) => a,
+            _ => profile,
+        };
+
     /// <summary>Why something sent to a session under a limited account waits.</summary>
     public static string Held(DateTime until, DateTime now) =>
         $"its account is rate-limited, and it gets it when the limit resets, {When(until, now)}";
