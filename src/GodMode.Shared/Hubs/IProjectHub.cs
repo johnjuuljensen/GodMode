@@ -70,11 +70,11 @@ public interface IProjectHub
     Task ResumeProject(string projectId);
 
     /// <summary>
-    /// "Try now" (issue #623): sends a session its account's rate limit holds on now, with what was held for it, without
+    /// "Send anyway" (issue #623): sends a session its account's rate limit holds on now, with what was held for it, without
     /// waiting for the reset; for a change the server cannot see, such as an API key. If claude is refused again, the
     /// session is held again. Refused for a session no limit holds.
     /// </summary>
-    Task SendOnNow(string projectId);
+    Task SendAnyway(string projectId);
 
     /// <summary>
     /// Answers the project's <see cref="ProjectStatus.PendingPermission"/>: the tool call runs, or

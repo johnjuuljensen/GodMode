@@ -353,9 +353,9 @@ export class GodModeHub {
     await this.invoke('ReplyAndResume', projectId, text);
   }
 
-  /** "Try now" (#623): sends a session a rate limit holds on, without waiting for the reset. */
-  async sendOnNow(projectId: string): Promise<void> {
-    await this.invoke('SendOnNow', projectId);
+  /** "Send anyway" (#623): sends a session a rate limit holds on, without waiting for the reset. */
+  async sendAnyway(projectId: string): Promise<void> {
+    await this.invoke('SendAnyway', projectId);
   }
 
   async stopProject(projectId: string): Promise<void> {

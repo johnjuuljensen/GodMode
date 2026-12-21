@@ -215,11 +215,11 @@ export class FakeHub {
     const summary = this.projects.find(p => p.Id === projectId);
     if (summary) this.callbacks.onStatusChanged?.(projectId, { ...status(projectId, summary.State), Name: summary.Name, Hidden: hidden });
   }
-  /** Every SendOnNow ("Try now", #623), in order. The server pushes the project's status, its hold cleared. */
-  sentOn: string[] = [];
-  async sendOnNow(projectId: string) {
+  /** Every SendAnyway ("Send anyway", #623), in order. The server pushes the project's status, its hold cleared. */
+  sentAnyway: string[] = [];
+  async sendAnyway(projectId: string) {
     this.invoke();
-    this.sentOn.push(projectId);
+    this.sentAnyway.push(projectId);
     const summary = this.projects.find(p => p.Id === projectId);
     this.callbacks.onStatusChanged?.(projectId, { ...status(projectId, 'Running'), Name: summary?.Name ?? projectId, RateLimited: null });
   }

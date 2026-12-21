@@ -10,7 +10,7 @@ namespace GodMode.Server.Tests.Lifecycle;
 /// Issue #623: an account is its config dir plus who is logged in to it, <c>oauthAccount.accountUuid</c> in its
 /// <c>.claude.json</c>. A limit and a usage reading are of the login they were taken on: once another is logged in, the
 /// sessions the limit held are sent on at once, with what was held for them, and the old login's readings refuse nothing;
-/// a restart seeds no hold of a login no longer logged in. "Try now" sends a held session on without waiting, and claude's
+/// a restart seeds no hold of a login no longer logged in. "Send anyway" sends a held session on without waiting, and claude's
 /// refusal holds it again. The harness's profile runs claude under a config dir of its own, with a fake <c>.claude.json</c>.
 /// </summary>
 public sealed class AccountLoginTests : IDisposable
@@ -131,14 +131,14 @@ public sealed class AccountLoginTests : IDisposable
     }
 
     [Fact]
-    public async Task TryNow_SendsTheHeldSessionOn_AndARefusalHoldsItAgain()
+    public async Task SendAnyway_SendsTheHeldSessionOn_AndARefusalHoldsItAgain()
     {
         await using var harness = Harness(StoppedTwice(In(Later)));
         var created = await harness.CreateProjectAsync();
         var limited = await WaitForLimitedAsync(harness, created.Id);
         var pushes = harness.Hub.Pushes.Count;
 
-        await harness.Projects.SendOnNowAsync(created.Id);
+        await harness.Projects.SendAnywayAsync(created.Id);
 
         var sent = await harness.WaitForStdinAsync(created.Id, count: 2);
         Assert.Contains("it has reset. Carry on from where you were.", sent.Stdin[1]);
@@ -154,10 +154,10 @@ public sealed class AccountLoginTests : IDisposable
     }
 
     [Fact]
-    public async Task TryNow_OnASessionNoLimitHolds_IsRefused()
+    public async Task SendAnyway_OnASessionNoLimitHolds_IsRefused()
     {
         await using var harness = Harness(CarriesOn());
         var created = await harness.CreateProjectAsync(prompt: null);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Projects.SendOnNowAsync(created.Id));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => harness.Projects.SendAnywayAsync(created.Id));
     }
 }

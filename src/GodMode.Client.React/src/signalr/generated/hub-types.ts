@@ -1052,11 +1052,11 @@ export interface IProjectHub {
   /** Resumes a stopped project using its existing session. */
   ResumeProject(projectId: string): Promise<void>;
   /**
-   * "Try now" (issue #623): sends a session its account's rate limit holds on now, with what was held for it,
-   * without waiting for the reset; for a change the server cannot see, such as an API key. If claude is
+   * "Send anyway" (issue #623): sends a session its account's rate limit holds on now, with what was held for
+   * it, without waiting for the reset; for a change the server cannot see, such as an API key. If claude is
    * refused again, the session is held again. Refused for a session no limit holds.
    */
-  SendOnNow(projectId: string): Promise<void>;
+  SendAnyway(projectId: string): Promise<void>;
   /**
    * Answers the project's ProjectStatus.PendingPermission: the tool call runs, or claude is told it was
    * denied. Fails when the project has no pending request with that id (it was answered already, or claude

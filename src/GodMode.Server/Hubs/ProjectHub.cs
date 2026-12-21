@@ -242,12 +242,12 @@ public class ProjectHub : Hub<IProjectHubClient>, IProjectHub
         }
     }
 
-    public async Task SendOnNow(string projectId)
+    public async Task SendAnyway(string projectId)
     {
         _logger.LogInformation("Client {ConnectionId} sending held project {ProjectId} on now", Context.ConnectionId, projectId);
         try
         {
-            await _projectManager.SendOnNowAsync(projectId);
+            await _projectManager.SendAnywayAsync(projectId);
         }
         catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException)
         {

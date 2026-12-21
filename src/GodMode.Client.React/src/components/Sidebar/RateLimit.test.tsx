@@ -53,22 +53,22 @@ describe('a session its account rate limit holds', () => {
     expect(mark()).toBeNull();
   });
 
-  it('names the account the limit is of, and Try now sends the session on (#623)', async () => {
+  it('names the account the limit is of, and Send anyway sends the session on (#623)', async () => {
     const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-    const tryNow = vi.fn(async () => {});
+    const anyway = vi.fn(async () => {});
     view = await render(<RateLimitHeld hold={{ Until: until, Window: 'five_hour', Since: new Date().toISOString(), Stopped: true, Account: 'before@example.com' }}
-      onTryNow={tryNow} />);
+      onSendAnyway={anyway} />);
     expect(view.container.querySelector('.rate-limit-mark')?.getAttribute('title')).toContain('(before@example.com)');
-    const button = view.container.querySelector<HTMLButtonElement>('.rate-limit-try')!;
+    const button = view.container.querySelector<HTMLButtonElement>('.rate-limit-send-anyway')!;
     await act(async () => button.click());
-    expect(tryNow).toHaveBeenCalledOnce();
+    expect(anyway).toHaveBeenCalledOnce();
   });
 
-  it('says why Try now was refused', async () => {
+  it('says why Send anyway was refused', async () => {
     const until = new Date(Date.now() + 60 * 60 * 1000).toISOString();
     view = await render(<RateLimitHeld hold={{ Until: until, Window: 'five_hour', Since: new Date().toISOString() }}
-      onTryNow={async () => { throw new Error('Project p1 is not held by a rate limit'); }} />);
-    await act(async () => view!.container.querySelector<HTMLButtonElement>('.rate-limit-try')!.click());
+      onSendAnyway={async () => { throw new Error('Project p1 is not held by a rate limit'); }} />);
+    await act(async () => view!.container.querySelector<HTMLButtonElement>('.rate-limit-send-anyway')!.click());
     expect(view.container.querySelector('.rate-limit-error')?.textContent).toContain('not held by a rate limit');
   });
 

@@ -132,8 +132,8 @@ public interface IProjectManager
     /// </summary>
     Task StopProjectAsync(string projectId);
 
-    /// <summary>"Try now" (issue #623): sends a session its account's rate limit holds on now; refused for one no limit holds.</summary>
-    Task SendOnNowAsync(string projectId);
+    /// <summary>"Send anyway" (issue #623): sends a session its account's rate limit holds on now; refused for one no limit holds.</summary>
+    Task SendAnywayAsync(string projectId);
 
     /// <summary>
     /// Resumes a stopped project using its existing session.

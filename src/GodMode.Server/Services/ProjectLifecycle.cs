@@ -743,7 +743,12 @@ public sealed class ProjectLifecycle
         var account = project.ConfigDir ?? "";
         // Taken on the login claude was launched on (issue #623): a limit or reading of one login holds nothing on the next
         info = info with { Login = project.Login?.Id, AccountName = project.Login?.Email ?? AccountLimits.DirNameOf(account) };
-        if (info.IsRejected) project.Process.Rejected(info);
+        if (info.IsRejected)
+        {
+            project.Process.Rejected(info);
+            // Refused: what the user sends next waits for the reset again, though they had stopped it (#623)
+            project.StoppedByUser = false;
+        }
         var usageChanged = AccountLimits.ChangesUsage(account, info);
         var started = AccountLimits.Observe(account, info, project.Status.Id, now);
         // Every client hears the account's new reading (issue #600): its roots' and profiles' bars

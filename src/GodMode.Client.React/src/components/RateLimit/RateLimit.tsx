@@ -22,24 +22,24 @@ export function RateLimitMark({ hold }: { hold?: RateLimitHold | null }) {
 }
 
 /**
- * The held session's mark, with "Try now" (#623): sends it on without waiting for the reset, for a change the server
+ * The held session's mark, with "Send anyway" (#623): sends it on without waiting for the reset, for a change the server
  * cannot see (an API key, say). If claude is refused again, it is held again.
  */
-export function RateLimitHeld({ hold, onTryNow }: { hold?: RateLimitHold | null; onTryNow: () => Promise<void> }) {
+export function RateLimitHeld({ hold, onSendAnyway }: { hold?: RateLimitHold | null; onSendAnyway: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!hold) return null;
-  const tryNow = async () => {
+  const anyway = async () => {
     setBusy(true);
     setError(null);
-    try { await onTryNow(); } catch (err) { setError(hubErrorMessage(err)); } finally { setBusy(false); }
+    try { await onSendAnyway(); } catch (err) { setError(hubErrorMessage(err)); } finally { setBusy(false); }
   };
   return (
     <span className="rate-limit-held">
       <RateLimitMark hold={hold} />
-      <button className="btn btn-secondary rate-limit-try" onClick={() => void tryNow()} disabled={busy}
+      <button className="btn btn-secondary rate-limit-send-anyway" onClick={() => void anyway()} disabled={busy}
         title="Send it on now, without waiting for the reset: if the account is still limited, it is held again">
-        Try now
+        Send anyway
       </button>
       {error && <span className="rate-limit-error" role="alert">{error}</span>}
     </span>

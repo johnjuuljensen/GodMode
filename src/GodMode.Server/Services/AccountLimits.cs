@@ -162,7 +162,7 @@ public sealed class AccountLimits(AccountLogins logins)
     }
 
     /// <summary>
-    /// Takes <paramref name="account"/>'s limit off, untold (#623's "Try now"): what is sent to its sessions goes to claude,
+    /// Takes <paramref name="account"/>'s limit off, untold (#623's "Send anyway"): what is sent to its sessions goes to claude,
     /// and a refusal limits it again.
     /// </summary>
     public void Lift(string account)

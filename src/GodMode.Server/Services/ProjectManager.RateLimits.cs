@@ -6,7 +6,7 @@ namespace GodMode.Server.Services;
 // Sessions an account's rate limit holds (#596): what is sent to them waits for the reset, and at the reset the server
 // sends them on, from the schedule each keeps in its status.json (ProjectStatus.RateLimited). A hold is of the login it was
 // taken on (#623): once another is logged in to the account, its sessions are sent on at once, and the user may send one
-// on without waiting ("Try now")
+// on without waiting ("Send anyway")
 public partial class ProjectManager
 {
     /// <summary>How long after a limit's reset the server sends its sessions on, in seconds: claude's reset is not to the second.</summary>
@@ -81,16 +81,16 @@ public partial class ProjectManager
     /// turn, the continuation (<see cref="RateLimitTexts.Continuation"/>), with what was held for it in its inbox. A session
     /// whose claude has exited is resumed with it; one whose claude runs on a login no longer logged in is restarted on
     /// the one that is. One whose account is limited again, until later, waits for that. The account's reset is told once,
-    /// by the session that told its hit. With <paramref name="tryNow"/> (#623's "Try now") it is sent on before the reset:
+    /// by the session that told its hit. With <paramref name="anyway"/> (#623's "Send anyway") it is sent on before the reset:
     /// the account's limit is taken off, and claude's refusal holds it again.
     /// </summary>
-    private async Task ResumeAfterLimitAsync(ProjectInfo project, DateTime until, bool tryNow = false)
+    private async Task ResumeAfterLimitAsync(ProjectInfo project, DateTime until, bool anyway = false)
     {
         var id = project.Status.Id;
         if (!IsTracked(project) || project.Status.RateLimited is not { } hold || hold.Until != until) return;
         var account = AccountOf(project);
         var now = DateTime.UtcNow;
-        if (tryNow) _lifecycle.AccountLimits.Lift(account);
+        if (anyway) _lifecycle.AccountLimits.Lift(account);
         else if (_lifecycle.AccountLimits.LimitOf(account, now) is { } later && later.Until > until)
         {
             _logger.LogInformation("Project {ProjectId}: its account is limited again, until {Until:u}; it waits for that", id, later.Until);
@@ -115,7 +115,7 @@ public partial class ProjectManager
         await TellResetAsync(account, now);
         var input = hold.Held ?? (hold.Stopped ? RateLimitTexts.Continuation : null);
         _logger.LogInformation("Project {ProjectId}: {Why}; {What}", id,
-            tryNow ? "the user sends it on before its account's rate limit resets"
+            anyway ? "the user sends it on before its account's rate limit resets"
             : hold.Until > now ? "another login has replaced the one its account's rate limit held"
             : "its account's rate limit has reset",
             hold.Held != null ? "what was held for it is sent" : hold.Stopped ? "it is told to carry on" : "what is held for it goes when it can take it");
@@ -181,31 +181,57 @@ public partial class ProjectManager
 
     /// <summary>
     /// Sends a held session on now (#623): its scheduled resume is taken out, and it is resumed as at its reset. With
-    /// <paramref name="tryNow"/>, before the reset, at the user's word.
+    /// <paramref name="anyway"/>, before the reset, at the user's word.
     /// </summary>
-    private async Task SendOnNowAsync(ProjectInfo project, bool tryNow)
+    private async Task SendHeldOnAsync(ProjectInfo project, bool anyway)
     {
         if (project.Status.RateLimited is not { } hold) return;
         lock (_limitResumesLock)
         {
             if (_limitResumes.Remove(project.Status.Id, out var scheduled)) scheduled.Cancel.Cancel();
         }
-        await ResumeAfterLimitAsync(project, hold.Until, tryNow);
+        await ResumeAfterLimitAsync(project, hold.Until, anyway);
     }
 
     /// <summary>
-    /// "Try now" (#623): sends the held session on without waiting for its account's reset, for a change the server cannot
+    /// "Send anyway" (#623): sends the held session on without waiting for its account's reset, for a change the server cannot
     /// see (an API key, say). The account's limit is taken off; if claude is refused again, the session is held again.
     /// </summary>
-    public async Task SendOnNowAsync(string projectId)
+    public async Task SendAnywayAsync(string projectId)
     {
         if (!_projects.TryGetValue(projectId, out var project))
             throw new KeyNotFoundException($"Project {projectId} not found");
         RefuseFailedCreate(project);
         if (project.Status.RateLimited == null)
             throw new InvalidOperationException($"Project {projectId} is not held by a rate limit");
-        await SendOnNowAsync(project, tryNow: true);
+        await SendHeldOnAsync(project, anyway: true);
     }
+
+    /// <summary>
+    /// Takes the session's <see cref="ProjectInfo.StoppedByUser"/> (#623): when the user stopped it, their resume or send
+    /// now goes through as "Send anyway" does, its account's limit taken off; claude's refusal holds it, and the account,
+    /// again. False when the user had not stopped it.
+    /// </summary>
+    private bool TakeStoppedByUser(ProjectInfo project)
+    {
+        if (!project.StoppedByUser) return false;
+        project.StoppedByUser = false;
+        var account = AccountOf(project);
+        if (_lifecycle.AccountLimits.LimitOf(account, DateTime.UtcNow) != null)
+        {
+            _logger.LogInformation("Project {ProjectId}: the user stopped it, and resumes it or sends it something; it goes through whatever its account's rate limit",
+                project.Status.Id);
+            _lifecycle.AccountLimits.Lift(account);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the user stopped the session while its account is rate-limited, or held it (#623): their resume or reply
+    /// then goes through, past its root's ceiling too, which the limit's reading is over. A ceiling alone (#600) still holds.
+    /// </summary>
+    private bool StoppedByUserWhileLimited(ProjectInfo project) =>
+        project.StoppedByUser && (project.Status.RateLimited != null || _lifecycle.AccountLimits.LimitOf(AccountOf(project), DateTime.UtcNow) != null);
 
     /// <summary>The limit that holds what is sent to the session now: its own hold, else its account's; null when none does.</summary>
     private (DateTime Until, string? Window)? LimitHolding(ProjectInfo project) =>
@@ -220,6 +246,17 @@ public partial class ProjectManager
     /// </summary>
     private async Task<bool> HoldForLimitAsync(ProjectInfo project, string? userText)
     {
+        // The user's send to a session they stopped goes through (#623): with what was held for it since, when anything was
+        if (userText != null && TakeStoppedByUser(project))
+        {
+            if (project.Status.RateLimited == null) return false;
+            await _lifecycle.UpdateStatusAsync(project, status => status with
+            {
+                RateLimited = status.RateLimited is { } held ? held with { Held = WithHeld(held.Held, userText) } : null,
+            });
+            await SendHeldOnAsync(project, anyway: true);
+            return true;
+        }
         if (LimitHolding(project) is not { Until: var until, Window: var window }) return false;
         var now = DateTime.UtcNow;
         var account = AccountOf(project);
@@ -234,7 +271,7 @@ public partial class ProjectManager
         // Held on a login no longer logged in (#623): sent on now, with what was just added to it
         if (LoggedOut(project))
         {
-            await SendOnNowAsync(project, tryNow: false);
+            await SendHeldOnAsync(project, anyway: false);
             return true;
         }
         _logger.LogInformation("Project {ProjectId}: its account is rate-limited until {Until:u}; {What} is held for the reset",
