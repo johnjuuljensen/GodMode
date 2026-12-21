@@ -144,8 +144,9 @@ public class RateLimitTests
     [Fact]
     public async Task WhatTheUserSendsToALimitedAccount_IsHeldForTheReset()
     {
-        // The first session's rejection limits the account; the second, idle with no prompt, is sent a message meanwhile
-        await using var harness = new LifecycleHarness(StoppedThenCarriesOn(In(TimeSpan.FromSeconds(3))), settings: NoMargin);
+        // The first session's rejection limits the account; the second, idle with no prompt, is sent a message meanwhile.
+        // Far enough off for the second's create and the send to come first on a loaded machine
+        await using var harness = new LifecycleHarness(StoppedThenCarriesOn(In(TimeSpan.FromSeconds(8))), settings: NoMargin);
         var limitedOne = await harness.CreateProjectAsync("first");
         await WaitForLimitedAsync(harness, limitedOne.Id);
         harness.UseScript(new FakeScript().EmitInit().AwaitStdin().EmitUser("Fix it", echo: true).EmitAssistant("Fixed.")
