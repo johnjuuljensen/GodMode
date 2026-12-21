@@ -8,3 +8,20 @@
   color: var(--warning, var(--text-secondary));
   white-space: nowrap;
 }
+
+.rate-limit-held {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.rate-limit-try {
+  font-size: 11px;
+  padding: 1px 8px;
+}
+
+.rate-limit-error {
+  font-size: 11px;
+  color: var(--error, var(--text-secondary));
+}

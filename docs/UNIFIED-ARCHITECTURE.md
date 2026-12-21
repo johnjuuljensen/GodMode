@@ -180,7 +180,7 @@ The hub is the session loop plus reading profiles and roots:
 
 | `IProjectHub` (26 methods) | |
 |---|---|
-| Projects | `ListProjects`, `GetStatus`, `CreateProject`, `SendInput`, `StopProject`, `ResumeProject`, `SubscribeProject`, `GetEarlierOutput`, `UnsubscribeProject`, `DeleteProject`, `RestoreProject`, `ForgetProject` |
+| Projects | `ListProjects`, `GetStatus`, `CreateProject`, `SendInput`, `StopProject`, `ResumeProject`, `SendOnNow`, `SubscribeProject`, `GetEarlierOutput`, `UnsubscribeProject`, `DeleteProject`, `RestoreProject`, `ForgetProject` |
 | Prompts | `RespondToPermission`, `GetPermissionDetail`, `AnswerQuestion` |
 | Attention | `GetAttention`, `MarkSeen`, `SetImportance`, `ReplyAndResume`, `ReplyByVoice`, `AskForRecap`, `GetLastReplies` |
 | Roots | `ListProjectRoots`, `ListUnmanaged`, `AdoptFolder`, `DescribeIssue` |
